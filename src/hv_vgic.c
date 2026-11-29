@@ -591,7 +591,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
         // This switch statement covers all the unique one of a kind registers.
         //
         switch(relative_addr) {
-            case GIC_DIST_CTLR:
+            case GIC_DIST_CTLR: {
                 //
                 // GICD_CTLR has fields that we cannot change (due to the underlying physical environment or constraints)
                 // and fields we can change, so check for RO fields here first.
@@ -671,6 +671,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 }
                 register_handled = true;
                 break;
+            }
             case GIC_DIST_TYPER:
             case GIC_DIST_TYPER2:
             case GIC_DIST_IIDR:
@@ -680,7 +681,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 vgic_log("HV vGIC DEBUG [WARN]: guest attempted to change a read-only register (0x%x), discarding\n", relative_addr);
                 register_handled = true;
                 break;
-            case GIC_DIST_STATUSR:
+            case GIC_DIST_STATUSR: {
                 //
                 // GICD_STATUSR is a bit special, software must write 1 to ack an error, which then *clears* the bit.
                 // Note that [31:4] are always RES0.
@@ -710,6 +711,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 distributor->gicd_err_sts = gicd_statusr_current_val;
                 register_handled = true;
                 break;
+            }
             //
             // right now, MBIS is disabled - so these four registers are reserved.
             //
@@ -727,7 +729,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 register_handled = true;
                 break;
 
-            case GIC_DIST_IROUTER32 ... GIC_DIST_IROUTER1019:
+            case GIC_DIST_IROUTER32 ... GIC_DIST_IROUTER1019: {
                 u32 reg_num;
                 u64 mpidr = 0;
                 u32 cpu_num;
@@ -746,6 +748,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 vgic_log("HV vGIC DEBUG [INFO] [Distributor]: interrupt routing register %d = %d\n", reg_num, cpu_num);
                 register_handled = true;
                 break;
+            }
             default:
                 //
                 // we're dealing with a register that is banked n times, we need to get to the if statements.
@@ -1071,7 +1074,11 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
         //
         switch(relative_addr) {
             case GIC_DIST_CTLR:
-                *val = distributor->gicd_ctl_reg;
+                /* RWP (bit 31) reads as zero: the emulation applies every write before the
+                   trap returns. The stored bit used to stay set after the first enable
+                   change or ICENABLER write, so a guest waiting for RWP to clear never saw
+                   it clear. */
+                *val = distributor->gicd_ctl_reg & ~BIT(31);
                 register_handled = true;
                 break;
             case GIC_DIST_TYPER:
@@ -1102,12 +1109,13 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 *val = 0xff;
                 register_handled = true;
                 break;
-            case GIC_DIST_IROUTER32 ... GIC_DIST_IROUTER1019:
+            case GIC_DIST_IROUTER32 ... GIC_DIST_IROUTER1019: {
                 u32 reg_num;
                 reg_num = (relative_addr - GIC_DIST_IROUTER32) / 8;
                 *val = distributor->gicd_interrupt_router_regs[reg_num];
                 register_handled = true;
                 break;
+            }
             default:
                 //
                 // we're dealing with a register that is banked n times, we need to get to the if statements.
@@ -1154,9 +1162,9 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
             //
             // sets an IRQ to pending
             //
-            u32 reg_num, irq_num;
+            u32 reg_num;
             reg_num = (relative_addr - GIC_DIST_ISPENDR0) / 4;
-            distributor->gicd_interrupt_set_pending_regs[reg_num];
+            *val = distributor->gicd_interrupt_set_pending_regs[reg_num];
             register_handled = true;
 
         }
@@ -1298,91 +1306,14 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
             //
             // RD region
             //
-            case GIC_REDIST_CTLR:
-                u32 gicr_ctlr_new_val = (u32)(*val);
-                vgic_log("HV vGIC DEBUG: guest writing GICR_CTLR = 0x%x, old value 0x%x\n", gicr_ctlr_new_val, redistributors[cpu_num].rd_region.gicr_ctl_reg);
-                bool is_uwp_to_be_set = false;
-                bool is_rwp_to_be_set = false;
-                //
-                // like RWP in the distributor's case, the redistributor has it's own version of this type of bit (UWP),
-                // where certain actions will trigger updates (IPIs in this case.)
-                // we have to deal with this once the CPU interface is brought up.
-                // the redistributors also have their own RWP bits which need to be handled similarly
-
-                //
-                // bits 30-27 and 23-4 are RES0 so discard writes.
-                //
-                if(((gicr_ctlr_new_val & GENMASK(30, 27)) != 0) || ((gicr_ctlr_new_val & GENMASK(23, 4)) != 0)) {
-                    //
-                    // these bits are RES0 - clear out this bitmask.
-                    //
-                    gicr_ctlr_new_val &= ~(GENMASK(30, 27));
-                    gicr_ctlr_new_val &= ~(GENMASK(23, 4));
-                    vgic_log("HV vGIC DEBUG [WARN]: guest attempted to write RES0 bits in GICR_CTLR, discarding\n");
-                }
-
-                //
-                // since DS = 1 - bit 26 (DPG1S) is RAZ/WI
-                //
-                if( ( (gicr_ctlr_new_val) & BIT(26) ) != 0 ) {
-                    //
-                    // clear the bit
-                    //
-                    gicr_ctlr_new_val &= ~BIT(26);
-                }
-
-                //
-                // setting or clearing bits 25 and 24 (DPG1NS and DPG0) will trigger an RWP change.
-                //
-                if( ( ( (gicr_ctlr_new_val) & BIT(25) ) != 0 ) && ( (redistributors[cpu_num].rd_region.gicr_ctl_reg) & BIT(25) == 0 ) 
-                 || ( ( (gicr_ctlr_new_val) & BIT(24) ) != 0 ) && ( (redistributors[cpu_num].rd_region.gicr_ctl_reg) & BIT(24) == 0 ) 
-                 || ( ( (gicr_ctlr_new_val) & BIT(25) ) == 0 ) && ( (redistributors[cpu_num].rd_region.gicr_ctl_reg) & BIT(25) != 0 ) 
-                 || ( ( (gicr_ctlr_new_val) & BIT(24) ) == 0 ) && ( (redistributors[cpu_num].rd_region.gicr_ctl_reg) & BIT(24) != 0 ) ) {
-                    //
-                    // signal that RWP is going to be changed.
-                    //
-                    is_rwp_to_be_set = true;
-                }
-
-                //
-                // bits 2 and 1 are RO - so discard writes to those bits.
-                //
-                if(((gicr_ctlr_new_val & BIT(2)) == 0) || ((gicr_ctlr_new_val & BIT(1)) == 0)) {
-                    //
-                    // guest is attempting to clear these RO bits - discard the write.
-                    //
-                    gicr_ctlr_new_val |= (BIT(2) | BIT(1));
-                    vgic_log("HV vGIC DEBUG [WARN]: guest attempted to write read-only bits in GICR_CTLR, discarding\n");
-                }
-
-                //
-                // EnableLPIs if cleared will trigger an RWP write.
-                //
-                if(((gicr_ctlr_new_val & BIT(0)) == 0) || ((redistributors[cpu_num].rd_region.gicr_ctl_reg & BIT(0)) != 0)) {
-                    is_rwp_to_be_set = true;
-                }
-
-                //
-                // start propagating the effects of the RWP changes.
-                //
-                if(is_rwp_to_be_set == true) {
-                    //
-                    // set RWP here - then start propagating the effects immediately after.
-                    //
-                    gicr_ctlr_new_val |= BIT(31);
-                }
-
-                redistributors[cpu_num].rd_region.gicr_ctl_reg = gicr_ctlr_new_val;
-                if(is_rwp_to_be_set == true) {
-                    //
-                    // TODO: start the changes signaled by RWP.
-                    //
-                    //hv_vgicv3_apply_gic_redist_changes(gicr_ctlr_new_val);
-                }
-
+            case GIC_REDIST_CTLR: {
+                u32 gicr_ctlr_new_val = hv_vgic_redist_ctlr_write((u32)(*val));
+                vgic_log("HV vGIC DEBUG: guest writing GICR_CTLR = 0x%x, old value 0x%x, new value 0x%x\n",
+                         (u32)(*val), redistributors[cpu_num].rd_region.gicr_ctl_reg, gicr_ctlr_new_val);
                 redistributors[cpu_num].rd_region.gicr_ctl_reg = gicr_ctlr_new_val;
                 register_handled = true;
                 break;
+            }
             case GIC_REDIST_IIDR:
             case GIC_REDIST_TYPER:
             case GIC_REDIST_MPAMIDR:
@@ -1392,7 +1323,7 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 vgic_log("HV vGIC DEBUG [WARN]: guest attempted to change a read-only register (0x%x), discarding\n", relative_addr);
                 register_handled = true;
                 break;
-            case GIC_REDIST_STATUSR:
+            case GIC_REDIST_STATUSR: {
                 //
                 // GICR_STATUSR is a bit special, software must write 1 to ack an error, which then *clears* the bit.
                 // Note that [31:4] are always RES0.
@@ -1422,8 +1353,9 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 redistributors[cpu_num].rd_region.gicr_status_reg = gicr_statusr_current_val;
                 register_handled = true;
                 break;
+            }
             case GIC_REDIST_WAKER:
-                redistributors[cpu_num].rd_region.gicr_wake_reg = *val;
+                redistributors[cpu_num].rd_region.gicr_wake_reg = hv_vgic_redist_waker_write((u32)(*val));
                 register_handled = true;
                 break;
             case GIC_REDIST_PARTIDR:
