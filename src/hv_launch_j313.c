@@ -146,8 +146,14 @@ static struct hv_launch_j313_host_state staged;
 bool hv_launch_j313_set_base_state(const struct hv_launch_j313_host_state *state)
 {
     observed_valid = false;
-    if (!state || state->identity.target != HV_J313_TARGET ||
-        state->identity.schema_revision != HV_J313_SCHEMA_REVISION || !state->cpu_count ||
+    /* The J613 standalone runtime reuses this capture path with its own
+     * identity (hv_launch_golden_j613.h); the proxy descriptor stays J313. */
+    if (!state ||
+        !((state->identity.target == HV_J313_TARGET &&
+           state->identity.schema_revision == HV_J313_SCHEMA_REVISION) ||
+          (state->identity.target == HV_J613_TARGET &&
+           state->identity.schema_revision == HV_J613_SCHEMA_REVISION)) ||
+        !state->cpu_count ||
         state->cpu_count > HV_CONTRACT_MAX_CPUS || state->region_count > HV_CONTRACT_MAX_REGIONS ||
         state->mapping_count > HV_CONTRACT_MAX_MAPPINGS ||
         state->irq_route_count > HV_CONTRACT_MAX_IRQ_ROUTES)

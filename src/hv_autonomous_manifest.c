@@ -50,7 +50,8 @@ bool hv_autonomous_manifest_parse(const void *image_end, size_t available,
         if (manifest->reserved_tail[i])
             return fail(HV_AUTONOMOUS_ERROR_FLAGS, error);
     }
-    if (manifest->layout_version != 1)
+    if (manifest->layout_version != HV_AUTONOMOUS_LAYOUT_J313 &&
+        manifest->layout_version != HV_AUTONOMOUS_LAYOUT_J613)
         return fail(HV_AUTONOMOUS_ERROR_LAYOUT_VERSION, error);
     if (manifest->payload_offset < manifest->header_size ||
         manifest->payload_offset % HV_AUTONOMOUS_IMAGE_ALIGNMENT)

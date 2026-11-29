@@ -12,6 +12,11 @@
 #define HV_AUTONOMOUS_IMAGE_ALIGNMENT 0x4000u
 #define HV_AUTONOMOUS_MANIFEST_SIZE 64u
 
+/* layout_version doubles as the board binding (guest_layout.py): the runtime
+ * picks the layout for the SoC it runs on and refuses another board's image. */
+#define HV_AUTONOMOUS_LAYOUT_J313 1u
+#define HV_AUTONOMOUS_LAYOUT_J613 0x613u
+
 #define HV_AUTONOMOUS_DISPLAY_MASK     0x3u
 #define HV_AUTONOMOUS_DISPLAY_PHYSICAL 0x1u
 #define HV_AUTONOMOUS_DISPLAY_VIRTUAL  0x2u
