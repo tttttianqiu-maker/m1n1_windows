@@ -20,6 +20,7 @@
  * (the vCPU the SPI is delivered to), like hv_nvme.c; other CPUs send it an IPI.
  */
 #include "hv_vnet.h"
+#include "hv_guest_ram.h"
 
 #ifdef VNET_HOST_TEST
 #include "vnet_host_test.h"
@@ -31,7 +32,6 @@
 #include "string.h"
 #include "utils.h" /* soc.h -> config.h: ENABLE_VGIC_MODULE, before hv_vgic.h */
 #include "hv_vgic.h"
-u64 hv_ipa_to_pa(u64 ipa);
 #endif
 
 /* PCI identity: virtio 1.x network device as QEMU presents it (NetKVM's INF matches
@@ -135,13 +135,11 @@ static u32 vnet_vintid(void)
 
 /* ---------- guest memory ---------- */
 
-/* host pointer for [ipa, ipa+len) when it is guest RAM inside one 4 KiB page, else NULL */
+/* host pointer for [ipa, ipa+len) when it is guest RAM inside one 4 KiB page, else NULL;
+   never MMIO, which stage 2 also maps as hardware (hv_guest_ram.h) */
 static void *gptr(u64 ipa, u32 len)
 {
-    if (!len || ((ipa & 0xfff) + len) > 0x1000)
-        return NULL;
-    u64 pa = hv_ipa_to_pa(ipa);
-    return pa ? (void *)(uintptr_t)pa : NULL;
+    return hv_guest_ram_ptr(ipa, len);
 }
 
 static bool gcopy_from(void *dst, u64 ipa, u32 len)
@@ -233,18 +231,28 @@ static void queue_interrupt(const struct vq *q)
     raise(ISR_QUEUE);
 }
 
-static void push_used(struct vq *q, u16 head, u32 len)
+static void needs_reset(const char *why);
+
+/*
+ * Return a buffer to the driver. A used ring outside guest RAM cannot carry the completion:
+ * dropping it silently (as before) left the driver waiting on a buffer forever, so the device
+ * enters the virtio error state instead (2.1.1: DEVICE_NEEDS_RESET + configuration change
+ * interrupt; NetKVM then resets the device).
+ */
+static bool push_used(struct vq *q, u16 head, u32 len)
 {
     u64 slot = q->used + 4 + 8ULL * (q->used_idx % q->size);
     u32 *e = gptr(slot, 8);
-    if (e) {
-        e[0] = head;
-        e[1] = len;
-    }
-    q->used_idx++;
     u16 *idx = gptr(q->used + 2, 2);
-    if (idx)
-        __atomic_store_n(idx, q->used_idx, __ATOMIC_RELEASE);
+    if (!e || !idx) {
+        needs_reset("used ring not in guest RAM");
+        return false;
+    }
+    e[0] = head;
+    e[1] = len;
+    q->used_idx++;
+    __atomic_store_n(idx, q->used_idx, __ATOMIC_RELEASE);
+    return true;
 }
 
 static bool queue_live(const struct vq *q)
@@ -327,7 +335,8 @@ void hv_vnet_rx(const u8 *frame, u32 len)
         }
     }
     q->last_avail++;
-    push_used(q, head, total);
+    if (!push_used(q, head, total))
+        return;
     vn.rx++;
     vn.rx_bytes += len;
     queue_interrupt(q);
@@ -392,7 +401,8 @@ static void process_tx(void)
             vn.tx_bytes += len - HDR_LEN;
         }
         q->last_avail++;
-        push_used(q, head, 0);
+        if (!push_used(q, head, 0))
+            return;
         used = true;
         if (guard + 1 == q->size)
             vn.tx_pending = true; /* more than a ring's worth: continue next tick */
@@ -493,7 +503,9 @@ static void write_status(u8 val)
         printf("vnet: guest driver up (features 0x%lx, rx queue %u, tx queue %u entries)\n",
                (unsigned long)vn.drv_features, vn.q[RXQ].enabled ? vn.q[RXQ].size : 0,
                vn.q[TXQ].enabled ? vn.q[TXQ].size : 0);
-    vn.status = val;
+    /* DEVICE_NEEDS_RESET is the device's: only a reset (status 0) clears it (2.1.1/2.1.2),
+       otherwise a status write that leaves the bit out would revive the broken queues */
+    vn.status = val | (vn.status & S_NEEDS_RESET);
 }
 
 static void common_write(u32 off, u64 val, u32 bytes)

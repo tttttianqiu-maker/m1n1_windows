@@ -2,9 +2,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../src/hv_nvme_queue.h"
+#include "../src/hv_guest_ram.h"
 
 #define BLOCKS 32
 
@@ -377,6 +379,56 @@ int main(void)
     assert(state.stats.completions == 0);
     assert(state.queues[0].sq_head == 0);
     assert(state.queues[0].sq_tail == 1);
+
+    /*
+     * DMA only into guest RAM. Stage 2 maps MMIO as hardware too, so hv_ipa_to_pa() alone
+     * would hand a PRP that names a device register page to memcpy() at EL2. Here "DRAM" is
+     * a window around the admin queues; `mmio` (a heap page outside it) is translatable but
+     * not DRAM: an Identify whose PRP points there fails with a data transfer error and
+     * leaves the page untouched.
+     */
+    assert(!hv_guest_ram_range_ok(0x1000, 0x1000, 0x1800, 0x801));
+    assert(hv_guest_ram_range_ok(0x1000, 0x1000, 0x1800, 0x800));
+    assert(!hv_guest_ram_range_ok(0x1000, 0x1000, 0xfff, 1));
+    assert(!hv_guest_ram_range_ok(0x1000, 0x1000, 0x1000, 0));
+    assert(!hv_guest_ram_range_ok(0, ~0ULL, ~0ULL, 2)); /* wraps */
+    {
+        uint8_t *mmio = aligned_alloc(VNVME_PAGE_SIZE, VNVME_PAGE_SIZE);
+        assert(mmio);
+        memset(mmio, 0x5a, VNVME_PAGE_SIZE);
+        uint64_t sq = (uint64_t)admin_sq, cq = (uint64_t)admin_cq, m = (uint64_t)mmio;
+        uint64_t lo = sq < cq ? sq : cq, hi = (sq > cq ? sq : cq) + VNVME_PAGE_SIZE;
+        assert(m >= hi || m + VNVME_PAGE_SIZE <= lo);
+        struct vnvme_backend_ops quiet = ops;
+        quiet.trace = NULL;
+        vnvme_init(&ctrl, BLOCKS, &quiet, NULL);
+        assert(vnvme_set_admin_queue(&ctrl, sq, cq, 4, 4));
+        hv_guest_ram_test_dram_base = lo;
+        hv_guest_ram_test_dram_size = hi - lo;
+        assert(hv_guest_ram_ptr(sq, 64) == admin_sq);
+        assert(!hv_guest_ram_ptr(m, 64));
+        assert(!hv_guest_ram_ptr(sq + VNVME_PAGE_SIZE - 32, 64)); /* crosses a 4 KiB page */
+        cmd = put_cmd(admin_sq, 0, VNVME_ADMIN_IDENTIFY, 0x401);
+        cmd->cdw10 = VNVME_IDENTIFY_CONTROLLER;
+        cmd->prp1 = m;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 1));
+        assert((cqe_status(admin_cq, 0) >> 1) == VNVME_SC_DATA_TRANSFER_ERROR);
+        for (unsigned i = 0; i < VNVME_PAGE_SIZE; i++)
+            assert(mmio[i] == 0x5a);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 1));
+        /* a completion queue outside guest RAM cannot take the CQE: the doorbell fails */
+        vnvme_init(&ctrl, BLOCKS, &quiet, NULL);
+        assert(vnvme_set_admin_queue(&ctrl, sq, m, 4, 4));
+        cmd = put_cmd(admin_sq, 0, VNVME_ADMIN_IDENTIFY, 0x402);
+        cmd->cdw10 = VNVME_IDENTIFY_CONTROLLER;
+        cmd->prp1 = cq;
+        assert(!vnvme_sq_doorbell(&ctrl, 0, 1));
+        for (unsigned i = 0; i < VNVME_PAGE_SIZE; i++)
+            assert(mmio[i] == 0x5a);
+        hv_guest_ram_test_dram_base = 0;
+        hv_guest_ram_test_dram_size = ~0ULL;
+        free(mmio);
+    }
 
     puts("hv_nvme_queue_test: ok");
     return 0;

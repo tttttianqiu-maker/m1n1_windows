@@ -160,7 +160,7 @@ for name in "$@"; do
             ;;
         hv_nvme_queue_test)
             definitions="-DVNVME_HOST_TEST"
-            sources="$sources src/hv_nvme_queue.c"
+            sources="$sources src/hv_nvme_queue.c src/hv_guest_ram.c"
             ;;
         hv_nvme_fast_path_test)
             definitions="-DHV_NVME_FAST_PATH_HOST_TEST"

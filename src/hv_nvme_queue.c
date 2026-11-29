@@ -1,11 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_nvme_queue.h"
-#ifndef VNVME_HOST_TEST
-#include "hv.h"
-#else
-u64 hv_ipa_to_pa(u64 ipa);
-#endif
+#include "hv_guest_ram.h"
 #include "string.h"
 
 #define NVME_FID_ARBITRATION       0x01
@@ -162,7 +158,7 @@ static u8 *prp_pointer(const struct vnvme_command *cmd, size_t total, size_t off
         first = total;
     if (offset < first) {
         *available = first - offset;
-        return (u8 *)(uintptr_t)hv_ipa_to_pa(cmd->prp1 + offset);
+        return hv_guest_ram_ptr(cmd->prp1 + offset, *available);
     }
 
     offset -= first;
@@ -173,12 +169,12 @@ static u8 *prp_pointer(const struct vnvme_command *cmd, size_t total, size_t off
         if (cmd->prp2 & (VNVME_PAGE_SIZE - 1))
             return NULL;
         *available = remaining - offset;
-        return (u8 *)(uintptr_t)hv_ipa_to_pa(cmd->prp2 + offset);
+        return hv_guest_ram_ptr(cmd->prp2 + offset, *available);
     }
 
     if (cmd->prp2 & (VNVME_PAGE_SIZE - 1))
         return NULL;
-    u64 *list = (u64 *)(uintptr_t)hv_ipa_to_pa(cmd->prp2);
+    u64 *list = hv_guest_ram_ptr(cmd->prp2, VNVME_PAGE_SIZE);
     if (!list)
         return NULL;
     size_t page = offset / VNVME_PAGE_SIZE;
@@ -189,7 +185,7 @@ static u8 *prp_pointer(const struct vnvme_command *cmd, size_t total, size_t off
     *available = VNVME_PAGE_SIZE - in_page;
     if (*available > total - first - offset)
         *available = total - first - offset;
-    return (u8 *)(uintptr_t)hv_ipa_to_pa(list[page] + in_page);
+    return hv_guest_ram_ptr(list[page] + in_page, *available);
 }
 
 static bool prp_copy(const struct vnvme_command *cmd, size_t total, size_t offset, void *buffer,
@@ -458,7 +454,7 @@ static bool post_completion(struct vnvme_ctrl *ctrl, u16 cqid, u16 sqid, u16 sq_
         .cid = cid,
         .status = (status_code << 1) | cq->cq_phase,
     };
-    void *cqe_dst = (void *)(uintptr_t)hv_ipa_to_pa(cq->cq_addr + cq->cq_tail * sizeof(cqe));
+    void *cqe_dst = hv_guest_ram_ptr(cq->cq_addr + cq->cq_tail * sizeof(cqe), sizeof(cqe));
     if (!cqe_dst)
         return false;
     memcpy(cqe_dst, &cqe, sizeof(cqe));
@@ -514,7 +510,7 @@ static bool process_until_completion(struct vnvme_ctrl *ctrl, u16 qid)
     while (sq->sq_head != sq->sq_tail) {
         u16 slot = sq->sq_head;
         struct vnvme_command cmd;
-        void *sqe_src = (void *)(uintptr_t)hv_ipa_to_pa(sq->sq_addr + sq->sq_head * sizeof(cmd));
+        void *sqe_src = hv_guest_ram_ptr(sq->sq_addr + sq->sq_head * sizeof(cmd), sizeof(cmd));
         if (!sqe_src)
             return false; // NOT break: breaking here returns true, so the doorbell would be
                           // swallowed with no completion and the guest would wait forever.
