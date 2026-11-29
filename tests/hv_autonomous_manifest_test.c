@@ -81,6 +81,21 @@ int main(void)
     manifest.layout_version++;
     expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_LAYOUT_VERSION);
 
+    /* J613 layout id: accepted by the parser; the runtime binds it to T8122. */
+    {
+        struct hv_autonomous_payload j613_payload;
+        enum hv_autonomous_error j613_error;
+
+        manifest = valid_manifest();
+        manifest.layout_version = HV_AUTONOMOUS_LAYOUT_J613;
+        assert(hv_autonomous_manifest_parse(&manifest, available, &j613_payload, &j613_error));
+        assert(j613_payload.layout_version == HV_AUTONOMOUS_LAYOUT_J613);
+        manifest.layout_version = HV_AUTONOMOUS_LAYOUT_J613 + 1;
+        expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_LAYOUT_VERSION);
+        manifest.layout_version = 0;
+        expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_LAYOUT_VERSION);
+    }
+
     manifest = valid_manifest();
     manifest.payload_offset++;
     expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_PAYLOAD_ALIGNMENT);

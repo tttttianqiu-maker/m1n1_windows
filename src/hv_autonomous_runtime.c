@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_autonomous.h"
+#include "hv_autonomous_runtime_j613.h"
 
 #include "adt.h"
 #include "arm_cpu_regs.h"
@@ -497,6 +498,12 @@ enum hv_autonomous_result hv_autonomous_prepare(const struct hv_autonomous_paylo
      * safely in m1n1's early stack. Preparation is single-shot, so put the
      * workspace in BSS and clear it explicitly for deterministic retries. */
     static struct hv_autonomous_runtime runtime;
+
+    /* The J613 has its own layout, golden contract and ESP switches; the
+     * J313 path below is unchanged. */
+    if (chip_id == T8122)
+        return hv_autonomous_prepare_j613(payload, status);
+
     memset(&runtime, 0, sizeof(runtime));
 
     return hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);

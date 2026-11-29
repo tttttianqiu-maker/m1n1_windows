@@ -35,6 +35,9 @@ hv_launch_transport_test
 hv_launch_snapshot_test
 hv_launch_preflight_test
 hv_launch_golden_j313_test
+hv_launch_golden_j613_test
+hv_adt_edit_test
+hv_j613_config_test
 hv_nvme_queue_test
 hv_nvme_fast_path_test
 hv_fiq_fast_path_test
@@ -157,6 +160,17 @@ for name in "$@"; do
             ;;
         hv_launch_golden_j313_test)
             sources="$sources src/hv_launch_golden_j313.c src/hv_launch_contract.c"
+            ;;
+        hv_launch_golden_j613_test)
+            definitions="-DHV_LAUNCH_J313_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
+            sources="$sources src/hv_launch_golden_j613.c src/hv_launch_golden_j313.c src/hv_j613_plan.c src/hv_adt_edit.c src/hv_launch_j313.c src/hv_launch_snapshot.c src/hv_launch_preflight.c src/hv_launch_contract.c src/hv_irq_routes.c"
+            ;;
+        hv_adt_edit_test)
+            definitions="-DHV_LAUNCH_J313_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
+            sources="$sources src/hv_adt_edit.c src/hv_j613_plan.c src/hv_launch_golden_j613.c src/hv_launch_contract.c"
+            ;;
+        hv_j613_config_test)
+            sources="$sources src/hv_j613_config.c src/hv_cpio.c"
             ;;
         hv_nvme_queue_test)
             definitions="-DVNVME_HOST_TEST"

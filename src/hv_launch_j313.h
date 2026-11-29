@@ -8,6 +8,8 @@
 
 #define HV_J313_TARGET          0x3331334aU /* J313 */
 #define HV_J313_SCHEMA_REVISION 1
+#define HV_J613_TARGET          0x3331364aU /* J613, see hv_launch_golden_j613.h */
+#define HV_J613_SCHEMA_REVISION 1
 
 #define HV_J313_HACR_REQUIRED_MASK                                                                 \
     ((1ULL << 14) | (1ULL << 16) | (1ULL << 48) | (1ULL << 49) | (1ULL << 50) | (1ULL << 52) |     \
