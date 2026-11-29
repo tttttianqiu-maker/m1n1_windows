@@ -169,7 +169,9 @@ unsigned int dchid_fixup_report_size(u8 *desc, size_t len);
 /*
  * Keyboard descriptor served to the guest (AVHD DESC with DESC_SEL 0): a
  * plain boot-layout keyboard matching the MTP keyboard input report 1
- * (10 bytes: id, modifiers, reserved, 6 key codes, vendor byte).
+ * (10 bytes: id, modifiers, reserved, 6 key codes, vendor byte), with the
+ * boot keyboard LED output report 1 (bit 0 Num Lock, 1 Caps Lock, 2 Scroll
+ * Lock, 3 Compose, 4 Kana: 2 bytes with the id) since AVHD VERSION 2.
  */
 #define DCHID_KBD_REPORT_ID  0x01
 #define DCHID_KBD_REPORT_LEN 10
@@ -192,17 +194,50 @@ void dchid_kbd_iso_swap(u8 report[DCHID_KBD_REPORT_LEN]);
 bool dchid_hid_scan(const u8 *desc, size_t len, u8 report_id, u32 *input_bits, int *fn_bit);
 
 /*
+ * Keyboard LEDs (AVHD VERSION 2). Windows writes the guest output report 1;
+ * m1n1 sends the MTP keyboard its own LED output report, found in the MTP
+ * keyboard descriptor (LED page 0x08 usages 1-5 in an Output item), with
+ * DCHID_TYPE_OUTPUT / DCHID_REQ_SET like Linux dockchannel-hid
+ * (dchid_raw_request -> dchid_set_report for hid-input's LED worker).
+ */
+#define DCHID_LED_COUNT 5 /* Num Lock, Caps Lock, Scroll Lock, Compose, Kana */
+#define DCHID_LED_CAPS  1 /* index in bit[] and bit 1 of the guest LED byte */
+#define DCHID_LED_MASK  0x1f
+struct dchid_led_map {
+    bool found;
+    u8 report_id;            /* 0: descriptor without report ids */
+    u8 bytes;                /* output report length without the id byte */
+    int bit[DCHID_LED_COUNT]; /* bit offset of each LED usage, -1 if absent */
+};
+/* False on a malformed descriptor; found is false when it has no LED output. */
+bool dchid_hid_find_leds(const u8 *desc, size_t len, struct dchid_led_map *map);
+/* MTP output report for the guest LED byte; returns its length, 0 if none. */
+size_t dchid_led_report(const struct dchid_led_map *map, u8 guest_leds, u8 *out, size_t cap);
+
+/*
  * Fn layer of hid-apple's magic_keyboard_2021_and_2024_fn_keys (used for
  * BUS_HOST/DockChannel keyboards) without the media keys: Fn+Backspace =
  * Delete, Fn+Enter = Insert, Fn+Up/Down/Left/Right = PgUp/PgDn/Home/End.
  * Like hid-apple, a key keeps the meaning it had when it went down, so
  * releasing Fn first does not turn a held Delete into Backspace.
+ *
+ * Fn lock (hid-apple fnmode toggled with Fn+Esc, like the Fn+Esc lock of
+ * Windows laptops): Fn+Esc toggles it and does not reach the guest. With
+ * the lock on, F1-F12 alone are the media keys (dchid_kbd_fn_media) and
+ * Fn+F1-F12 are F-keys; off (the default) it is the other way round.
  */
+#define DCHID_KEY_ESC 0x29
+#define DCHID_KEY_F1  0x3a
+#define DCHID_KEY_F12 0x45
 struct dchid_fn_state {
     u8 down[32];     /* keys currently down (bitmap by usage) */
-    u8 with_fn[32];  /* ...that went down while Fn was held */
+    u8 with_fn[32];  /* ...that went down while Fn was held (F-keys: Fn XOR lock) */
+    u8 swallow[32];  /* ...that the guest must not see (Fn+Esc) */
     u16 consumer[2]; /* consumer usages last sent in report 2 */
     u8 backlight;    /* Fn+F5 (bit 0) / Fn+F6 (bit 1) held */
+    bool fnlock;     /* Fn lock on: top row = media keys */
+    bool fn_down;    /* Globe key state at the last report */
+    bool globe_tap;  /* Fn went down with nothing else held, nothing since */
 };
 void dchid_kbd_fn_translate(struct dchid_fn_state *st, u8 report[DCHID_KBD_REPORT_LEN], bool fn);
 /*
@@ -222,6 +257,19 @@ bool dchid_kbd_fn_media(struct dchid_fn_state *st, u8 report[DCHID_KBD_REPORT_LE
  * After dchid_kbd_fn_translate on the same report.
  */
 int dchid_kbd_fn_backlight(struct dchid_fn_state *st, u8 report[DCHID_KBD_REPORT_LEN]);
+
+/*
+ * Globe key: Fn (the globe key on the M3 Air) pressed and released with no
+ * other key or modifier in between switches the input language, like the
+ * macOS default "Change Input Source": m1n1 sends Win+Space (Windows'
+ * input switcher) before the report that releases Fn. On the raw report,
+ * before dchid_kbd_fn_translate. Returns true when the tap completes; then
+ * the guest gets the DCHID_GLOBE_REPORTS reports of dchid_kbd_globe_reports
+ * ahead of this report (which has every key up).
+ */
+#define DCHID_GLOBE_REPORTS 2
+bool dchid_kbd_globe(struct dchid_fn_state *st, const u8 report[DCHID_KBD_REPORT_LEN], bool fn);
+void dchid_kbd_globe_reports(u8 out[DCHID_GLOBE_REPORTS][DCHID_KBD_REPORT_LEN]);
 
 /* MTP trackpad report 0x75 (Linux hid-magicmouse.c struct tp_header / tp_finger). */
 #define DCHID_MT_HDR_SIZE        38
