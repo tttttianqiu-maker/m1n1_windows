@@ -716,6 +716,13 @@ int brcm_boot(const struct brcm_fw_set *fw)
             brcm.ramsize = size;
         }
     }
+    if (fw->nvram_len & 3) {
+        /* the NVRAM sits at the top of RAM and the footers below it; both are written
+           with 32-bit Device writes, so they must stay word aligned (brcmfmac's
+           nvram_strip pads to 4, as tools/j613/wifi_fw.py does) */
+        printf("wlan: NVRAM length %lu is not a multiple of 4\n", (unsigned long)fw->nvram_len);
+        return -1;
+    }
     if (brcm.rambase + brcm.ramsize > brcm.tcm_size || fw->fw_len + fw->nvram_len >= brcm.ramsize) {
         printf("wlan: firmware does not fit (RAM 0x%x, fw %lu)\n", brcm.ramsize,
                (unsigned long)fw->fw_len);
@@ -748,7 +755,13 @@ int brcm_boot(const struct brcm_fw_set *fw)
     if (fw->sig && fw->sig_len && add_signature(&address, (const void *)fw->sig, fw->sig_len))
         printf("wlan: firmware signature footer failed\n");
 
-    tcm_zero(brcm.rambase + brcm.fw_size, address - brcm.fw_size - brcm.rambase);
+    /* zero the gap between the image and the footers. Word writes only: start at the
+       next word (tcm_copy_to already zero-padded the image's last partial word), so an
+       image length that is not a multiple of 4 neither faults on an unaligned Device
+       write nor runs over the first bytes of the footer at `address` */
+    u32 zero_start = ALIGN_UP(brcm.rambase + brcm.fw_size, 4);
+    if (address > zero_start)
+        tcm_zero(zero_start, address - zero_start);
     u32 written = ram_read32(brcm.ramsize - 4);
 
     printf("wlan: starting the ARM (reset vector 0x%x%s)\n", resetintr,

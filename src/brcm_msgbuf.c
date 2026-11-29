@@ -699,6 +699,10 @@ static u32 d2h_drain(struct ring *r)
             printf("wlan: bad D2H write index %u (depth %u)\n", w, r->depth);
         return 0;
     }
+    /* the index read (Device) must complete before the slot lines are invalidated and
+       read back, or a line refetched in between could hold the slot from before the
+       chip wrote it */
+    dma_rmb();
     while (r->r != w && n < r->depth) {
         u8 *item = r->buf + (u32)r->r * r->item;
         dma_sync(item, r->item);

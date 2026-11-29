@@ -33,6 +33,7 @@
  *   0x800 REPORT    2 KiB window: oldest queued report bytes
  */
 #define HV_AVHD_IPA   0x5300000000UL
+#define HV_AVHD_SIZE  0x1000UL
 #define HV_AVHD_GSIV  HV_IRQ_SYNTHETIC_AVHD_VINTID
 #define HV_AVHD_MAGIC 0x44485641
 

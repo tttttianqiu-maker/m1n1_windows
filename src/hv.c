@@ -2,6 +2,7 @@
 
 #include "hv.h"
 #include "hv_battery.h"
+#include "hv_adt_window.h"
 #include "hv_dchid.h"
 #include "hv_mtp.h"
 #include "hv_tick_policy.h"
@@ -492,7 +493,15 @@ void hv_start(void *entry, u64 regs[4])
         adt_base = ADT_EL2_42_BIT;
 
     //map the address of the (EL2) ADT to a fixed location so EL1 can patch it
-    hv_map_hw(adt_base, (u64)adt, ALIGN_UP(cur_boot_args.devtree_size, SZ_16K));
+    u64 adt_size = ALIGN_UP(cur_boot_args.devtree_size, SZ_16K);
+    /* T8122: the AVHD page (hv_dchid_init() above) sits at ADT_EL2_42_BIT; mapping the ADT
+       over it would replace the hook and the guest would read ADT bytes */
+    u64 avhd_size = chip_id == T8122 ? HV_AVHD_SIZE : 0;
+    if (hv_el2_adt_guest_map_ok(adt_base, adt_size, HV_AVHD_IPA, avhd_size))
+        hv_map_hw(adt_base, (u64)adt, adt_size);
+    else
+        printf("HV: EL2 ADT not mapped into the guest at 0x%lx: it would cover the AVHD page "
+               "at 0x%lx\n", adt_base, HV_AVHD_IPA);
 
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry);
 

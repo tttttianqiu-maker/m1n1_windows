@@ -918,7 +918,7 @@ bool hv_dchid_init(void)
      * STATUS then reads 0 and the driver simply publishes nothing.
      */
     if (!avhd_mapped) {
-        if (hv_map_hook(HV_AVHD_IPA, avhd_hook, 0x1000))
+        if (hv_map_hook(HV_AVHD_IPA, avhd_hook, HV_AVHD_SIZE))
             printf("dchid: cannot map the AVHD device at 0x%lx\n", HV_AVHD_IPA);
         else
             printf("dchid: AVHD device at 0x%lx, GSIV %d\n", HV_AVHD_IPA, HV_AVHD_GSIV);

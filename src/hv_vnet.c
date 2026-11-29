@@ -364,8 +364,8 @@ static void process_tx(void)
                 needs_reset("TX descriptor chain");
                 return;
             }
-            if (len + d.len > sizeof(frame_buf))
-                ok = false; /* oversized: drop, but walk the chain to its end */
+            if (!ok || d.len > sizeof(frame_buf) - len)
+                ok = false; /* oversized (u32 sum could wrap): drop, walk the chain to its end */
             else if (d.len && !gcopy_from(frame_buf + len, d.addr, d.len))
                 ok = false;
             else
