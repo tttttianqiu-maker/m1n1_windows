@@ -19,6 +19,7 @@
 #define BRCM_E_DISASSOC     11
 #define BRCM_E_DISASSOC_IND 12
 #define BRCM_E_LINK         16
+#define BRCM_E_ROAM         19
 #define BRCM_E_PSK_SUP      46
 #define BRCM_E_IF           54
 #define BRCM_E_ESCAN_RESULT 69
@@ -33,8 +34,8 @@ struct brcm_event {
 
 /* what the polling loop learned; read by wlan.c and the status log */
 struct brcm_link {
-    bool link, keyed, assoc_done, fw_halted;
-    u32 assoc_status, sup_status, last_reason;
+    bool link, keyed, assoc_done, auth_done, fw_halted;
+    u32 assoc_status, auth_status, sup_status, last_reason;
     u32 events;
     u64 rx_frames, rx_bytes, rx_dropped;
     u64 tx_frames, tx_errors, tx_dropped;
@@ -55,7 +56,7 @@ int brcm_ioctl(u32 cmd, void *buf, u32 len, u32 *resp_len);
 #define BRCM_TX_BUSY (-2)
 int brcm_tx(const u8 *frame, u32 len);
 const struct brcm_link *brcm_link_state(void);
-/* forget association state before a new join */
+/* forget association state before a new join (also lets a refused TX flowring be retried) */
 void brcm_link_clear(void);
 void brcm_set_callbacks(brcm_rx_cb rx, brcm_event_cb ev);
 

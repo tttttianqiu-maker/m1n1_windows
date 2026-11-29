@@ -26,6 +26,9 @@ void hv_vnet_cfg_write(u32 reg, u32 boff, u32 bytes, u64 data);
 void hv_vnet_rx(const u8 *frame, u32 len);
 /* Wi-Fi association + keys: the guest sees VIRTIO_NET_S_LINK_UP */
 void hv_vnet_set_link(bool up);
+/* Wi-Fi rate in Mbit/s (0: unknown) for the device config speed field
+   (VIRTIO_NET_F_SPEED_DUPLEX); a change raises a config interrupt once the driver took it */
+void hv_vnet_set_speed(u32 mbps);
 /* interrupt delivery; only acts on the boot CPU (hv_exc_exit, hv_tick) */
 void hv_vnet_poll_irq(void);
 void hv_vnet_irq_eoi(u32 intid);

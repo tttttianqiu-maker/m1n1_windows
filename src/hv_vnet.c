@@ -10,7 +10,9 @@
  * the ISR status byte and runs the DPC, which also re-reads the link state.
  *
  * Offered features: VERSION_1, MAC (the Wi-Fi MAC: a station may only send from its own
- * address), STATUS (link = associated and keyed). No offloads, no CTRL_VQ, no MRG_RXBUF, no
+ * address), STATUS (link = associated and keyed), SPEED_DUPLEX (5.1.4: speed = the Wi-Fi
+ * rate in Mbit/s, unknown while the link is down; half duplex, which is what Wi-Fi is; a
+ * driver that does not know the bit ignores it). No offloads, no CTRL_VQ, no MRG_RXBUF, no
  * EVENT_IDX, no indirect descriptors: every frame is a plain 12-byte header + 802.3 frame.
  *
  * Locking: BAR traps and config accesses run under the hypervisor lock (bhl) through
@@ -52,7 +54,7 @@
 #define OFF_ISR     0x1000
 #define LEN_ISR     0x4
 #define OFF_DEVCFG  0x2000
-#define LEN_DEVCFG  0x10
+#define LEN_DEVCFG  0x18 /* mac, status, max_virtqueue_pairs, mtu, speed (12), duplex (16) */
 #define OFF_NOTIFY  0x3000
 #define LEN_NOTIFY  0x8
 #define NOTIFY_MULT 4
@@ -67,7 +69,10 @@
 #define F_MAC       BIT(5)
 #define F_STATUS    BIT(16)
 #define F_VERSION_1 (1ULL << 32)
-#define VNET_FEATURES (F_MAC | F_STATUS | F_VERSION_1)
+#define F_SPEED_DUPLEX (1ULL << 63)
+#define VNET_FEATURES (F_MAC | F_STATUS | F_VERSION_1 | F_SPEED_DUPLEX)
+#define SPEED_UNKNOWN 0xffffffffu
+#define DUPLEX_HALF   0x00
 
 /* device status */
 #define S_ACKNOWLEDGE BIT(0)
@@ -117,6 +122,7 @@ static struct {
     u16 qsel;
     struct vq q[NQ];
     u16 link;
+    u32 speed; /* Mbit/s, 0 = unknown */
     /* INTx */
     u32 isr;              /* atomic */
     bool irq_outstanding; /* atomic: injected, not EOId yet */
@@ -425,6 +431,18 @@ void hv_vnet_set_link(bool up)
         raise(ISR_CONFIG);
 }
 
+void hv_vnet_set_speed(u32 mbps)
+{
+    if (!vn.present || mbps == vn.speed)
+        return;
+    vn.speed = mbps;
+    /* only a driver that negotiated SPEED_DUPLEX reads the field */
+    if ((vn.status & S_DRIVER_OK) && (vn.drv_features & F_SPEED_DUPLEX)) {
+        vn.generation++;
+        raise(ISR_CONFIG);
+    }
+}
+
 /* ---------- virtio reset ---------- */
 
 static void vq_reset(struct vq *q)
@@ -553,6 +571,9 @@ static u64 devcfg_read(u32 off, u32 bytes)
     memcpy(cfg, vn.mac, 6);
     cfg[6] = vn.link; /* status */
     cfg[8] = 1;       /* max_virtqueue_pairs */
+    u32 speed = (vn.link & LINK_UP) && vn.speed ? vn.speed : SPEED_UNKNOWN;
+    memcpy(cfg + 12, &speed, 4); /* little-endian, like everything in virtio 1.x */
+    cfg[16] = DUPLEX_HALF;
     u64 v = 0;
     for (u32 i = 0; i < bytes && off + i < LEN_DEVCFG; i++)
         v |= (u64)cfg[off + i] << (8 * i);
@@ -718,10 +739,11 @@ void hv_vnet_poll(void)
     if (ticks_to_msecs(get_ticks() - vn.last_log) < 60000)
         return;
     vn.last_log = get_ticks();
-    printf("vnet: guest %s, link %s, rx %lu (%lu bytes; dropped: %lu no buffer, %lu not ready, "
-           "%lu bad), tx %lu (%lu bytes; %lu dropped, %lu bad, %lu waits for the chip), "
-           "%lu interrupts\n",
+    printf("vnet: guest %s, link %s, speed %u Mbit/s%s, rx %lu (%lu bytes; dropped: %lu no "
+           "buffer, %lu not ready, %lu bad), tx %lu (%lu bytes; %lu dropped, %lu bad, %lu waits "
+           "for the chip), %lu interrupts\n",
            (vn.status & S_DRIVER_OK) ? "driver up" : "no driver", (vn.link & LINK_UP) ? "up" : "down",
+           vn.speed, (vn.drv_features & F_SPEED_DUPLEX) ? "" : " (driver does not read it)",
            (unsigned long)vn.rx, (unsigned long)vn.rx_bytes, (unsigned long)vn.rx_nobuf,
            (unsigned long)vn.rx_notready, (unsigned long)vn.rx_bad, (unsigned long)vn.tx,
            (unsigned long)vn.tx_bytes, (unsigned long)vn.tx_dropped, (unsigned long)vn.tx_bad,

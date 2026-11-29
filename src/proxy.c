@@ -531,13 +531,19 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_WIFI:
             /* J613 built-in Wi-Fi (wlan.c): 0 = probe (args[1]: optional struct wlan_info *
                the host reads back), 1 = firmware boot + rings + dongle init (args[1]:
-               struct brcm_fw_set *), 2 = WPA2 join (args[1]: struct wlan_net *) */
+               struct brcm_fw_set *), 2 = join one network (args[1]: struct wlan_net *),
+               3 = save the networks (args[1]: struct wlan_nets *; 0 from older m1n1),
+               4 = scan + join the strongest saved one (blocking, ~2 min at most) */
             if (request->args[0] == 0)
                 reply->retval = wlan_probe((struct wlan_info *)request->args[1]) == 0;
             else if (request->args[0] == 1)
                 reply->retval = wlan_boot((const struct brcm_fw_set *)request->args[1]) == 0;
             else if (request->args[0] == 2)
                 reply->retval = wlan_join((const struct wlan_net *)request->args[1]) == 0;
+            else if (request->args[0] == 3)
+                reply->retval = wlan_set_networks((const struct wlan_nets *)request->args[1]) == 0;
+            else if (request->args[0] == 4)
+                reply->retval = wlan_connect() == 0;
             else
                 reply->retval = 0;
             break;
