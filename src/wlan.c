@@ -371,24 +371,75 @@ int wlan_boot(const struct brcm_fw_set *fw)
     return ret;
 }
 
+#define CONNECT_BUDGET_MS 120000
+
+static bool net_ok(const struct wlan_net *net)
+{
+    return net && net->magic == WLAN_NET_MAGIC && net->ssid_len && net->ssid_len <= 32 &&
+           net->pass_len <= 63;
+}
+
+static void net_copy(struct brcm_net *d, const struct wlan_net *s)
+{
+    memset(d, 0, sizeof(*d));
+    memcpy(d->ssid, s->ssid, s->ssid_len);
+    d->ssid_len = s->ssid_len;
+    memcpy(d->pmk, s->pmk, 32);
+    memcpy(d->pass, s->pass, s->pass_len);
+    d->pass_len = s->pass_len;
+}
+
+int wlan_set_networks(const struct wlan_nets *nets)
+{
+    static struct brcm_net tmp[WLAN_MAX_NETS];
+    if (!nets || nets->magic != WLAN_NETS_MAGIC || nets->count > WLAN_MAX_NETS) {
+        printf("wlan: bad network list\n");
+        return -1;
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < nets->count; i++) {
+        if (!net_ok(&nets->net[i])) {
+            printf("wlan: saved network %u is malformed, skipped\n", i);
+            continue;
+        }
+        net_copy(&tmp[n++], &nets->net[i]);
+    }
+    brcm_conn_set_networks(tmp, n);
+    memset(tmp, 0, sizeof(tmp));
+    return n ? 0 : -1;
+}
+
+int wlan_connect(void)
+{
+    if (!wifi_up) {
+        printf("wlan: Wi-Fi not up, not joining\n");
+        return -1;
+    }
+    return brcm_conn_connect(CONNECT_BUDGET_MS);
+}
+
 int wlan_join(const struct wlan_net *net)
 {
     if (!wifi_up) {
         printf("wlan: Wi-Fi not up, not joining\n");
         return -1;
     }
-    if (!net || net->magic != WLAN_NET_MAGIC || !net->ssid_len || net->ssid_len > 32 ||
-        net->pass_len > 63) {
+    if (!net_ok(net)) {
         printf("wlan: bad network description\n");
         return -1;
     }
-    return brcm_join(net->ssid, net->ssid_len, net->pmk, net->pass, net->pass_len);
+    struct brcm_net n;
+    net_copy(&n, net);
+    brcm_conn_set_networks(&n, 1);
+    memset(&n, 0, sizeof(n));
+    return wlan_connect();
 }
 
 void wlan_poll(void)
 {
     static u64 last, last_log;
     static bool was_link;
+    static u32 speed;
     if (!wifi_up)
         return;
     u64 now = get_ticks();
@@ -396,7 +447,16 @@ void wlan_poll(void)
         return;
     last = now;
     brcm_poll();
+    brcm_conn_poll(); /* reconnects, signal samples */
     const struct brcm_link *l = brcm_link_state();
+    const struct brcm_quality *q = brcm_conn_quality();
+    /* link speed for the guest (virtio-net VIRTIO_NET_F_SPEED_DUPLEX), before the link
+       state so one config interrupt carries both */
+    u32 mbps = (l->link && l->keyed && q->valid && q->rate_kbps) ? (q->rate_kbps + 500) / 1000 : 0;
+    if (mbps != speed) {
+        speed = mbps;
+        hv_vnet_set_speed(mbps);
+    }
     if (was_link != (l->link && l->keyed)) {
         was_link = l->link && l->keyed;
         printf("wlan: link %s (reason %u)\n", was_link ? "UP" : "DOWN", l->last_reason);

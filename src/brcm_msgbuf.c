@@ -204,11 +204,25 @@ static const u16 ring_item_pre_v7[NR_COMMON] = {40, 32, 24, 16, 32};
 #define FLOWRING_IDSTART 2
 
 static struct ring rings[NR_COMMON];
+/*
+ * The STA flowring (id 2). Every FLOW_RING_CREATE starts a new generation; the ring memory
+ * alternates between two buffers so a ring whose delete is still in the firmware's hands
+ * (the 1 s recreate in brcm_tx) never shares slots with its successor. TX buffers remember
+ * the generation they were posted on and are only reused once the firmware answered the
+ * delete of that generation (or never will: reclaimed after FLOW_STALE_MS).
+ */
 static struct ring flowring;
+static u8 *flowring_buf[2];
+static u64 flowring_iova[2];
 static u16 max_flowrings, max_submission, max_completion;
 static u32 flow_h2d_w_idx, flow_h2d_r_idx;
 static enum { FLOW_NONE, FLOW_CREATING, FLOW_OPEN, FLOW_DELETING, FLOW_FAILED } flow_state;
 static u64 flow_t0;
+static u16 flow_gen;    /* generation of the ring being created / open / deleted */
+static u16 del_fifo[4]; /* generations with a FLOW_RING_DELETE not answered yet, oldest first */
+static u32 del_n;
+static u64 del_t0; /* last delete sent or answered */
+#define FLOW_STALE_MS 5000
 
 static void ring_bell(void)
 {
@@ -365,6 +379,7 @@ struct pkt {
     u16 size;
     u8 kind;
     bool posted;
+    u16 gen; /* TX: flowring generation it was posted on */
 };
 
 static struct pkt pkts[NR_PKT];
@@ -463,6 +478,7 @@ static void handle_mb_data(u32 data)
 }
 
 static void flowring_delete(void);
+static u32 txbufs_release(u16 upto_gen);
 
 /* ---------- events ---------- */
 
@@ -489,6 +505,7 @@ static const char *event_name(u32 t)
         case BRCM_E_DISASSOC: return "DISASSOC";
         case BRCM_E_DISASSOC_IND: return "DISASSOC_IND";
         case BRCM_E_LINK: return "LINK";
+        case BRCM_E_ROAM: return "ROAM";
         case BRCM_E_PSK_SUP: return "PSK_SUP";
         case BRCM_E_IF: return "IF";
         case BRCM_E_ESCAN_RESULT: return "ESCAN_RESULT";
@@ -536,8 +553,12 @@ static void handle_event(const u8 *p, u32 len)
     if (ev.datalen > len - 72)
         ev.datalen = len - 72;
     link.events++;
+    if (ev.type == BRCM_E_ESCAN_RESULT) { /* many per scan: brcm_fwil.c sums them up */
+        brcm_escan_event(&ev);
+        return;
+    }
     /* the connection events are rare and always logged; anything else only at first */
-    bool known = event_name(ev.type)[0] != '?' && ev.type != BRCM_E_ESCAN_RESULT;
+    bool known = event_name(ev.type)[0] != '?';
     static u32 other;
     if (known || other++ < 16)
         printf("wlan: event %s (%u) status %u (%s) reason %u flags 0x%x from "
@@ -556,6 +577,11 @@ static void handle_event(const u8 *p, u32 len)
         case BRCM_E_SET_SSID:
             link.assoc_status = ev.status;
             link.assoc_done = true;
+            break;
+        case BRCM_E_AUTH:
+            /* SAE runs in the firmware: a wrong password shows up as a refused AUTH */
+            link.auth_status = ev.status;
+            link.auth_done = true;
             break;
         case BRCM_E_PSK_SUP:
             link.sup_status = ev.status;
@@ -649,7 +675,18 @@ static void handle_msg(const u8 *item)
         }
         case MSGBUF_TYPE_FLOW_RING_CREATE_CMPLT: {
             const struct msg_d2h_mb *f = (const void *)item; /* only compl is used */
+            /* CREATING, or FAILED after the 1 s create timeout (a late answer); in any other
+               state it is not an answer to a create we are waiting for */
+            if (flow_state != FLOW_CREATING && flow_state != FLOW_FAILED) {
+                printf("wlan: TX flowring %u create completion (status %u) while %s: ignored\n",
+                       f->compl.flow_ring_id, f->compl.status,
+                       flow_state == FLOW_OPEN       ? "open"
+                       : flow_state == FLOW_DELETING ? "deleting"
+                                                     : "idle");
+                break;
+            }
             flow_state = f->compl.status ? FLOW_FAILED : FLOW_OPEN;
+            flow_t0 = get_ticks();
             printf("wlan: TX flowring %u %s (status %u)\n", f->compl.flow_ring_id,
                    f->compl.status ? "refused" : "open", f->compl.status);
             if (flow_state == FLOW_OPEN && !link.keyed)
@@ -672,13 +709,30 @@ static void handle_msg(const u8 *item)
         }
         case MSGBUF_TYPE_FLOW_RING_DELETE_CMPLT: {
             const struct msg_d2h_mb *f = (const void *)item;
-            /* the ring is gone: frames still in it never get a TX status */
-            for (u32 i = 0; i < NR_TX; i++)
-                txbufs[i].posted = false;
-            tx_inflight = 0;
-            flow_state = FLOW_NONE;
-            printf("wlan: TX flowring %u deleted (status %u)\n", f->compl.flow_ring_id,
-                   f->compl.status);
+            if (!del_n) {
+                printf("wlan: TX flowring %u delete completion without a delete: ignored\n",
+                       f->compl.flow_ring_id);
+                break;
+            }
+            /* deletes are answered in order: this one is for the oldest generation */
+            u16 g = del_fifo[0];
+            for (u32 i = 1; i < del_n; i++)
+                del_fifo[i - 1] = del_fifo[i];
+            del_n--;
+            del_t0 = get_ticks();
+            /* that ring is gone: frames still in it never get a TX status */
+            u32 freed = txbufs_release(g);
+            if (flow_state == FLOW_DELETING && g == flow_gen) {
+                flow_state = FLOW_NONE;
+                printf("wlan: TX flowring %u deleted (status %u)\n", f->compl.flow_ring_id,
+                       f->compl.status);
+            } else {
+                /* a late answer for a ring already replaced by a newer one (the 1 s
+                   recreate in brcm_tx): the newer ring, its state and buffers stay */
+                printf("wlan: late TX flowring %u delete completion (generation %u, current "
+                       "%u): %u old buffers freed, current ring kept\n",
+                       f->compl.flow_ring_id, g, flow_gen, freed);
+            }
             break;
         }
         default: {
@@ -738,6 +792,15 @@ void brcm_poll(void)
         }
         brcm_console_poll();
         dart_check("while running");
+        if (del_n && ticks_to_msecs(get_ticks() - del_t0) >= FLOW_STALE_MS) {
+            /* the firmware never answered a delete: take the buffers of those rings back */
+            u16 g = del_fifo[del_n - 1];
+            u32 n = txbufs_release(g);
+            printf("wlan: TX flowring delete (generation %u) not answered in %u ms; %u "
+                   "buffers reclaimed\n",
+                   g, FLOW_STALE_MS, n);
+            del_n = 0;
+        }
     }
 }
 
@@ -748,8 +811,10 @@ const struct brcm_link *brcm_link_state(void)
 
 void brcm_link_clear(void)
 {
-    link.link = link.keyed = link.assoc_done = false;
-    link.assoc_status = link.sup_status = link.last_reason = 0;
+    link.link = link.keyed = link.assoc_done = link.auth_done = false;
+    link.assoc_status = link.auth_status = link.sup_status = link.last_reason = 0;
+    if (flow_state == FLOW_FAILED)
+        flow_state = FLOW_NONE; /* a new association gets a new try */
 }
 
 void brcm_set_callbacks(brcm_rx_cb rx, brcm_event_cb ev)
@@ -759,6 +824,13 @@ void brcm_set_callbacks(brcm_rx_cb rx, brcm_event_cb ev)
 }
 
 /* ---------- ioctls ---------- */
+
+/* the request buffer may have held a PMK or a password: zero it once the chip has it */
+static void ioctbuf_wipe(u32 len)
+{
+    memset(ioctbuf, 0, len);
+    dma_sync(ioctbuf, len);
+}
 
 int brcm_ioctl(u32 cmd, void *buf, u32 len, u32 *resp_len)
 {
@@ -801,12 +873,14 @@ int brcm_ioctl(u32 cmd, void *buf, u32 len, u32 *resp_len)
         if (link.fw_halted || ticks_to_msecs(get_ticks() - t0) > 2000) {
             printf("wlan: ioctl %u %s\n", cmd,
                    link.fw_halted ? "aborted: firmware halted" : "timed out");
+            ioctbuf_wipe(in);
             brcm_console_poll();
             dart_check("ioctl timeout");
             return -1;
         }
         udelay(20);
     }
+    ioctbuf_wipe(in);
     if (buf && len)
         memcpy(buf, ioctl_resp, min(len, ioctl_resp_len));
     if (resp_len)
@@ -816,9 +890,23 @@ int brcm_ioctl(u32 cmd, void *buf, u32 len, u32 *resp_len)
 
 /* ---------- TX (one STA flowring, fifo 0) ---------- */
 
+/* free the TX buffers posted on generation upto_gen or earlier; returns how many */
+static u32 txbufs_release(u16 upto_gen)
+{
+    u32 n = 0;
+    for (u32 i = 0; i < NR_TX; i++)
+        if (txbufs[i].posted && (s16)(txbufs[i].gen - upto_gen) <= 0) {
+            txbufs[i].posted = false;
+            tx_inflight--;
+            n++;
+        }
+    return n;
+}
+
 static void flowring_create(const u8 *da, const u8 *sa)
 {
     struct msg_flowring_create m = {0};
+    u16 gen = flow_gen + 1;
     m.msg.msgtype = MSGBUF_TYPE_FLOW_RING_CREATE;
     memcpy(m.da, da, 6);
     memcpy(m.sa, sa, 6);
@@ -826,14 +914,17 @@ static void flowring_create(const u8 *da, const u8 *sa)
     m.flow_ring_id = FLOWRING_IDSTART;
     m.max_items = FLOWRING_DEPTH;
     m.len_item = FLOWRING_ITEM;
-    m.flow_ring_addr = flowring.iova;
+    m.flow_ring_addr = flowring_iova[gen & 1];
     /* commonring.c brcmf_commonring_config: both indices to 0 before the create request */
+    flowring.buf = flowring_buf[gen & 1];
+    flowring.iova = flowring_iova[gen & 1];
     flowring.r = flowring.w = 0;
     flowring.dirty = false;
     tcm_write16(flowring.r_idx_addr, 0);
     tcm_write16(flowring.w_idx_addr, 0);
     if (h2d_put(&rings[R_CTRL_SUBMIT], &m, sizeof(m))) {
         h2d_kick(&rings[R_CTRL_SUBMIT]);
+        flow_gen = gen;
         flow_state = FLOW_CREATING;
         flow_t0 = get_ticks();
     }
@@ -851,6 +942,14 @@ static void flowring_delete(void)
         h2d_kick(&rings[R_CTRL_SUBMIT]);
         flow_state = FLOW_DELETING;
         flow_t0 = get_ticks();
+        if (!del_n)
+            del_t0 = flow_t0;
+        if (del_n == ARRAY_SIZE(del_fifo)) { /* cannot happen with one ring; stay bounded */
+            for (u32 i = 1; i < del_n; i++)
+                del_fifo[i - 1] = del_fifo[i];
+            del_n--;
+        }
+        del_fifo[del_n++] = flow_gen;
     }
 }
 
@@ -867,10 +966,9 @@ int brcm_tx(const u8 *frame, u32 len)
     if (flow_state == FLOW_DELETING) { /* re-keyed before the old ring was gone */
         if (ticks_to_msecs(get_ticks() - flow_t0) < 1000)
             return BRCM_TX_BUSY;
+        /* the old ring keeps its buffers (and its ring memory) until its late delete
+           completion or the stale reclaim; the new ring uses the other ring buffer */
         printf("wlan: TX flowring delete not answered in 1 s; recreating\n");
-        for (u32 i = 0; i < NR_TX; i++)
-            txbufs[i].posted = false;
-        tx_inflight = 0;
         flowring_create(frame, frame + 6);
         return BRCM_TX_BUSY;
     }
@@ -879,6 +977,14 @@ int brcm_tx(const u8 *frame, u32 len)
             return BRCM_TX_BUSY;
         printf("wlan: TX flowring create not answered in 1 s; dropping TX\n");
         flow_state = FLOW_FAILED;
+        flow_t0 = get_ticks();
+    }
+    if (flow_state == FLOW_FAILED && ticks_to_msecs(get_ticks() - flow_t0) >= 5000) {
+        static u32 retries;
+        if (retries++ < 8)
+            printf("wlan: TX flowring: new create after a refused/unanswered one\n");
+        flowring_create(frame, frame + 6);
+        return BRCM_TX_BUSY;
     }
     if (flow_state != FLOW_OPEN) {
         link.tx_dropped++;
@@ -910,6 +1016,7 @@ int brcm_tx(const u8 *frame, u32 len)
     if (!h2d_put(&flowring, &m, sizeof(m)))
         return BRCM_TX_BUSY; /* flowring full; the buffer stays free */
     t->posted = true;
+    t->gen = flow_gen;
     tx_inflight++;
     link.tx_frames++;
     h2d_kick(&flowring);
@@ -972,9 +1079,17 @@ static int rings_init(void)
     flowring.item = FLOWRING_ITEM;
     flowring.w_idx_addr = flow_h2d_w_idx;
     flowring.r_idx_addr = flow_h2d_r_idx;
-    flowring.buf = dma_alloc(FLOWRING_DEPTH * FLOWRING_ITEM, &flowring.iova);
+    for (int i = 0; i < 2; i++) {
+        flowring_buf[i] = dma_alloc(FLOWRING_DEPTH * FLOWRING_ITEM, &flowring_iova[i]);
+        if (!flowring_buf[i])
+            return -1;
+    }
+    flowring.buf = flowring_buf[0];
+    flowring.iova = flowring_iova[0];
     flow_state = FLOW_NONE;
-    return flowring.buf ? 0 : -1;
+    flow_gen = 0;
+    del_n = 0;
+    return 0;
 }
 
 static int scratch_init(void)

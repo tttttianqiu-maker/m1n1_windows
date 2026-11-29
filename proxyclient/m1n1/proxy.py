@@ -1119,7 +1119,9 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_BATTERY_MODE, 1 if enable else 0)
     def hv_wifi(self, stage, arg=0):
         # J613 built-in Wi-Fi (m1n1 wlan.c): 0 = probe (arg: optional struct wlan_info
-        # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set).
+        # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set),
+        # 2 = join one network (arg: struct wlan_net), 3 = save the networks (arg: struct
+        # wlan_nets; 0 from m1n1 without it), 4 = scan + join the strongest saved one.
         return self.request(self.P_HV_WIFI, stage, arg)
     def hv_kbd_backlight(self, level):
         # J613: keyboard backlight via fpwm1 at `level` (0 off .. 8 max); Fn+F5/F6 step it.
