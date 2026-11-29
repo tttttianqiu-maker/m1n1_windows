@@ -2475,6 +2475,7 @@ void hv_vgicv3_init(void)
             redist_base = REDIST_BASE_42_BIT;
             its_base = ITS_BASE_42_BIT;
             num_cpus = 8; // cannot assume that we have 10 cores for M1 Pro
+            break;
         case T6001:
             dist_base = DIST_BASE_42_BIT;
             redist_base = REDIST_BASE_42_BIT;
