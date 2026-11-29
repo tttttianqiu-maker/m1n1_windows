@@ -163,6 +163,7 @@ typedef enum {
     P_HV_BATTERY_MODE = 0xc22,
     P_HV_KBD_BACKLIGHT = 0xc23,
     P_HV_WIFI = 0xc24,
+    P_HV_USB_HOTPLUG_MODE = 0xc2a, /* gap: 0xc25..0xc29 left for parallel branches */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

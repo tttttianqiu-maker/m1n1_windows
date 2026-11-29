@@ -11,6 +11,7 @@
 #include "heapblock.h"
 #include "hv.h"
 #include "hv_battery.h"
+#include "hv_usb_hotplug.h"
 #include "hv_kbdlight.h"
 #include "wlan.h"
 #include "hv_dchid.h"
@@ -515,6 +516,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             hv_usb_ordered_reset = request->args[0] != 0;
             printf("HV: guest USB ordered reset %s\n", hv_usb_ordered_reset ? "ON" : "off");
             reply->retval = 1;
+            break;
+        case P_HV_USB_HOTPLUG_MODE:
+            /* `j613 usb hotplug`: 0 off, 1 on (implies the ordered reset), 2 watch only */
+            reply->retval = hv_usb_hotplug_set_mode(request->args[0]);
             break;
         case P_HV_BATTERY_MODE:
             hv_battery_set_mode(request->args[0] != 0);

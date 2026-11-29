@@ -665,6 +665,7 @@ class M1N1Proxy(Reloadable):
     P_HV_BATTERY_MODE = 0xc22
     P_HV_KBD_BACKLIGHT = 0xc23
     P_HV_WIFI = 0xc24
+    P_HV_USB_HOTPLUG_MODE = 0xc2a
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1114,6 +1115,10 @@ class M1N1Proxy(Reloadable):
     def hv_usb_reset_mode(self, enable):
         # Guest-port USB: Linux-ordered PHY + DWC3 reset at the guest OS's HCRST.
         return self.request(self.P_HV_USB_RESET_MODE, 1 if enable else 0)
+    def hv_usb_hotplug_mode(self, mode):
+        # Guest-port USB hot-plug: 0 off, 1 on (cable event -> HCE to the guest -> ordered
+        # reset at its controller reset; implies hv_usb_reset_mode(1)), 2 watch/log only.
+        return self.request(self.P_HV_USB_HOTPLUG_MODE, int(mode))
     def hv_battery_mode(self, enable):
         # J613: SMC battery keys (read-only) -> ACPI BAT0/ADP1 via the AVHD page.
         return self.request(self.P_HV_BATTERY_MODE, 1 if enable else 0)

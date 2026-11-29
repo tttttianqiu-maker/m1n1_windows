@@ -56,6 +56,8 @@ iodev_console_backpressure_test
 ringbuffer_test
 uartproxy_event_test
 usb_dwc3_bulk_state_test
+usb_hotplug_test
+usb_guest_reset_seq_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -229,6 +231,14 @@ for name in "$@"; do
         uartproxy_event_test)
             definitions="-DUARTPROXY_EVENT_HOST_TEST"
             sources="$sources src/uartproxy_event.c"
+            ;;
+        usb_hotplug_test)
+            definitions="-DUSB_HOTPLUG_HOST_TEST"
+            sources="$sources src/usb_hotplug.c"
+            ;;
+        usb_guest_reset_seq_test)
+            definitions="-DUSB_GUEST_RESET_SEQ_HOST_TEST"
+            sources="$sources src/usb_guest_reset_seq.c"
             ;;
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"

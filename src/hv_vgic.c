@@ -27,6 +27,7 @@
 #include "hv_vgic_diag.h"
 #include "hv_vgic_redist.h"
 #include "hv_vnet.h"
+#include "hv_usb_hotplug.h"
 #include "assert.h"
 #include "cpu_regs.h"
 #include "display.h"
@@ -103,6 +104,7 @@ static bool hv_xhci_map_stage2_span(dart_dev_t *dart, u64 start, u64 end, u64 *p
 }
 
 static int j313_xhci_dart_state;
+static dart_dev_t *j313_xhci_darts[2];
 static bool hv_prepare_j313_xhci_darts(void)
 {
 #define state j313_xhci_dart_state
@@ -126,8 +128,25 @@ static bool hv_prepare_j313_xhci_darts(void)
      * DART has a 32-bit input address space, so high guest addresses are exposed
      * through their low-32-bit aliases (e.g. 0x8f392f000 at IOVA 0xf392f000).
      */
+    /*
+     * `j613 usb hotplug` re-prepares at every Windows controller reset, i.e. once per cable
+     * event. Each preparation allocates ~2 MiB of page tables per DART (4 GiB IOVA in 16 KiB
+     * pages); free the previous set first so plugging stays bounded. Only in that mode: the
+     * hardware-run `j613 usb reset` / boot path stays exactly as it was. The controller is
+     * halted here (HCRST path or before the first DMA pointer), so no DMA is in flight.
+     */
+    if (hv_usb_hotplug_active()) {
+        for (u32 i = 0; i < ARRAY_SIZE(j313_xhci_darts); i++) {
+            if (j313_xhci_darts[i]) {
+                dart_shutdown(j313_xhci_darts[i]);
+                j313_xhci_darts[i] = NULL;
+            }
+        }
+    }
     darts[0] = dart_init_adt("/arm-io/dart-usb1", 0, 0, false);
     darts[1] = dart_init_adt("/arm-io/dart-usb1", 1, 1, false);
+    j313_xhci_darts[0] = darts[0];
+    j313_xhci_darts[1] = darts[1];
     if (!darts[0] || !darts[1]) {
         printf("HV: xHCI DART init failed dart0=%p dart1=%p\n", darts[0], darts[1]);
         return false;
@@ -156,6 +175,7 @@ static bool hv_prepare_j313_xhci_darts(void)
 #define DWC3_GUSB2PHYCFG  0xc200
 #define DWC3_GUSB3PIPECTL 0xc2c0
 static u32 j313_dwc3_replays;
+static DECLARE_SPINLOCK(j313_xhci_reset_lock);
 /* Host switch (`j613 usb reset`): Linux-ordered PHY + DWC3 reset at the OS's HCRST. */
 bool hv_usb_ordered_reset;
 static void hv_j313_dwc3_replay_init(void)
@@ -211,8 +231,22 @@ static bool handle_j313_xhci_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool
         return false;
 
     if (write && hv_xhci_cap_state_ready(&j313_xhci_caps) && offset == j313_xhci_caps.caplen &&
-        (*val & BIT(1)))
+        (*val & BIT(1))) {
+        /* `j613 usb hotplug`: this may be Windows answering a cable event (HCE). */
+        hv_usb_hotplug_guest_hcrst();
+        /* The hot-plug watch must not read PORTSC while the DWC3 is held in reset. */
+        spin_lock(&j313_xhci_reset_lock);
         hv_j313_dwc3_replay_init();
+        spin_unlock(&j313_xhci_reset_lock);
+    }
+
+    /* `j613 usb hotplug`: guest acknowledgements of the virtual EINT/HSE/IP (RW1C). */
+    if (write && width == 2 && hv_xhci_cap_state_ready(&j313_xhci_caps)) {
+        if (offset == j313_xhci_caps.caplen + 4)
+            hv_usb_hotplug_usbsts_write(*val);
+        else if (offset == j313_xhci_caps.rtsoff + 0x20)
+            hv_usb_hotplug_iman_write(*val);
+    }
 
     /*
      * EXP-20261107-036: on this port a USB2 attach is only latched while the controller is
@@ -273,6 +307,25 @@ static bool handle_j313_xhci_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool
                    j313_xhci_caps.caplen, j313_xhci_caps.rtsoff);
 
         *val = hv_xhci_cap_read_for_guest(offset, *val, width);
+
+        /* `j613 usb hotplug`: USBSTS.HCE/HSE/EINT and IMAN0.IP while a cable event is
+           signalled; the hardware values otherwise. */
+        if (caps_were_ready) {
+            if (offset == j313_xhci_caps.caplen + 4 && width == 2) {
+                *val = hv_usb_hotplug_usbsts_read(*val);
+                return true;
+            }
+            if (offset == j313_xhci_caps.caplen && width == 3) {
+                *val = (*val & 0xffffffffULL) |
+                       ((u64)hv_usb_hotplug_usbsts_read(*val >> 32) << 32);
+                return true;
+            }
+            if (offset == j313_xhci_caps.rtsoff + 0x20 && width == 2) {
+                *val = hv_usb_hotplug_iman_read(*val);
+                return true;
+            }
+        }
+
         if (*val != hardware_value) {
             static bool logged;
             if (!logged) {
@@ -337,6 +390,30 @@ bool hv_vgic_rearm_j313_xhci_trace(void)
            ret ? "FAILED" : "armed", (u64)J313_XHCI1_BASE,
            (u64)HV_XHCI_DMA_PAGE_SIZE);
     return ret == 0;
+}
+
+/*
+ * `j613 usb hotplug`: the OS (not Mu) drives the guest xHCI once it reset it, i.e. after the
+ * second DWC3 replay (replay #1 is Mu's HCRST, EXP-20261107-034; the ordered reset and the
+ * "xHCI OS W" trace use the same split).
+ */
+bool hv_j313_xhci_os_owns(void)
+{
+    return j313_dwc3_replays >= 2 && hv_xhci_cap_state_ready(&j313_xhci_caps);
+}
+
+/* PORTSC1/2 for the hot-plug result line; false while an OS reset holds the DWC3. */
+bool hv_j313_xhci_port_status(u32 *p1, u32 *p2)
+{
+    if (!hv_xhci_cap_state_ready(&j313_xhci_caps))
+        return false;
+    if (!spin_try_lock(&j313_xhci_reset_lock))
+        return false;
+    u64 op = J313_XHCI1_BASE + j313_xhci_caps.caplen;
+    *p1 = read32(op + 0x400);
+    *p2 = read32(op + 0x410);
+    spin_unlock(&j313_xhci_reset_lock);
+    return true;
 }
 
 static void hv_trace_j313_xhci(const char *where)
