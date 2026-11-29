@@ -13,6 +13,7 @@
 #include "types.h"
 #include "usb_dwc3.h"
 #include "usb_dwc3_regs.h"
+#include "usb_guest_reset_seq.h"
 #include "utils.h"
 #include "vsprintf.h"
 
@@ -489,6 +490,12 @@ void usb_i2c_restore_irqs(const char *i2c_path, bool force)
     } while (0)
 
 static tps6598x_dev_t *usb_guest_tps;
+/*
+ * The guest port's controller is read from two places while the guest runs: the xHCI trace
+ * tick (FIQ path, any CPU) and the hot-plug watch (hv_tick, interruptible CPU). One SPMI
+ * register read is a select + data transaction pair, so they must not interleave.
+ */
+static DECLARE_SPINLOCK(usb_guest_tps_lock);
 
 void usb_guest_port_power_up(void)
 {
@@ -647,20 +654,6 @@ void usb_guest_port_phy_refresh(void)
  * EXP-20261107-032 power-cycled the USB2 PHY while the DWC3 was running and the SoC reset:
  * Linux always holds the DWC3 in reset with its clamps on (pipehandler AON_GEN) first.
  */
-#define GP_DWC3_GSBUSCFG0          0xc100
-#define GP_DWC3_GSBUSCFG1          0xc104
-#define GP_DWC3_GCTL               0xc110
-#define GP_DWC3_GCTL_CORESOFTRESET BIT(11)
-#define GP_DWC3_GSNPSID            0xc120
-#define GP_DWC3_GHWPARAMS1         0xc144
-#define GP_DWC3_GUSB2PHYCFG        0xc200
-#define GP_DWC3_GUSB3PIPECTL       0xc2c0
-#define GP_DWC3_GFLADJ             0xc630
-#define GP_DWC3_PHYSOFTRST         BIT(31)
-#define GP_APPLE_CIO_LFPS          0xcd38
-#define GP_APPLE_CIO_BW_NGT        0xcd3c
-#define GP_APPLE_CIO_LINK_TIMER    0xcd40
-#define U2_USBCTL_ISOLATION     4
 
 /*
  * T8122 (M3) only: Linux drivers/phy/apple/atc.c atcphy_usb2_power_on() sets
@@ -668,10 +661,8 @@ void usb_guest_port_phy_refresh(void)
  * USB2 PHY resets, on every power-on; T8103 has no such register. m1n1 finds the USB2 PHY
  * as ADT atc-phy reg 0; Linux t8122.dtsi puts the core block 0x570000 above it
  * (0xb02a90000 -> 0xb03000000 for atc-phy1). Only used when the ADT lists that block.
+ * Register: USBRS_ATC_EVT_USB2_CTL in usb_guest_reset_seq.h.
  */
-#define ATC_EVT_USB2_CTL          0x0
-#define ATC_EVT_USB2_CTL_EVT_EN   BIT(0)
-#define ATC_EVT_USB2_CTL_LOAD_CNT BIT(3)
 
 static u64 usb_atc_core_t8122(u32 idx)
 {
@@ -694,6 +685,30 @@ static u64 usb_atc_core_t8122(u32 idx)
     printf("usb: %s: no ADT reg at 0x%lx (USB2 PHY 0x%lx + 0x570000), EVT step skipped\n", path,
            u2 + 0x570000, u2);
     return 0;
+}
+
+static u32 usb_rs_read32(void *ctx, u64 addr)
+{
+    UNUSED(ctx);
+    return read32(addr);
+}
+
+static void usb_rs_write32(void *ctx, u64 addr, u32 val)
+{
+    UNUSED(ctx);
+    write32(addr, val);
+}
+
+static void usb_rs_udelay(void *ctx, u32 us)
+{
+    UNUSED(ctx);
+    udelay(us);
+}
+
+static void usb_rs_evt_done(void *ctx, u32 before, u32 after)
+{
+    UNUSED(ctx);
+    printf("usb: T8122 EVT_USB2_CTL 0x%x -> 0x%x\n", before, after);
 }
 
 int usb_guest_port_reset_ordered(u64 dwc3)
@@ -726,84 +741,24 @@ int usb_guest_port_reset_ordered(u64 dwc3)
     }
     iodev_console_flush();
 
-    /* 1. DWC3 into reset with its clamps on */
-    clear32(ph + PIPEHANDLER_AON_GEN, PIPEHANDLER_AON_GEN_DWC3_RESET_N);
-    set32(ph + PIPEHANDLER_AON_GEN, PIPEHANDLER_AON_GEN_DWC3_FORCE_CLAMP_EN);
-    udelay(10);
-
-    /* 2. USB2 PHY off */
-    write32(u2 + U2_USBCTL, U2_USBCTL_ISOLATION);
-    udelay(10);
-    set32(u2 + U2_CTL, U2_CTL_SIDDQ);
-    udelay(10);
-    set32(u2 + U2_CTL, U2_CTL_PORT_RESET);
-    udelay(10);
-    set32(u2 + U2_CTL, U2_CTL_RESET);
-    udelay(10);
-    clear32(u2 + U2_CTL, U2_CTL_APB_RESETN);
-    udelay(10);
-    set32(u2 + U2_MISCTUNE, U2_MISCTUNE_GATES);
-    udelay(100);
-
-    /* 3. USB2 PHY on, host mode */
-    set32(u2 + U2_SIG, U2_SIG_VBUS_FORCE);
-    udelay(10);
-    clear32(u2 + U2_CTL, U2_CTL_SIDDQ);
-    udelay(10);
-    clear32(u2 + U2_CTL, U2_CTL_RESET);
-    udelay(10);
-    clear32(u2 + U2_CTL, U2_CTL_PORT_RESET);
-    udelay(10);
-    if (core) {
-        u32 evt = read32(core + ATC_EVT_USB2_CTL);
-        set32(core + ATC_EVT_USB2_CTL, ATC_EVT_USB2_CTL_LOAD_CNT | ATC_EVT_USB2_CTL_EVT_EN);
-        udelay(10);
-        printf("usb: T8122 EVT_USB2_CTL 0x%x -> 0x%x\n", evt, read32(core + ATC_EVT_USB2_CTL));
-    }
-    set32(u2 + U2_CTL, U2_CTL_APB_RESETN);
-    udelay(10);
-    clear32(u2 + U2_MISCTUNE, U2_MISCTUNE_GATES);
-    write32(u2 + U2_USBCTL, U2_USBCTL_RUN);
-    set32(u2 + U2_SIG, U2_SIG_HOST);
-    udelay(50);
-
-    /* 4. DWC3 out of reset */
-    clear32(ph + PIPEHANDLER_AON_GEN, PIPEHANDLER_AON_GEN_DWC3_FORCE_CLAMP_EN);
-    set32(ph + PIPEHANDLER_AON_GEN, PIPEHANDLER_AON_GEN_DWC3_RESET_N);
-    udelay(100);
-
-    u32 snpsid = read32(dwc3 + GP_DWC3_GSNPSID) & 0xffff0000;
-    if (snpsid != 0x33310000 && snpsid != 0x55330000) {
-        printf("usb: ordered reset: DWC3 ID 0x%x unexpected, stopping\n",
-               read32(dwc3 + GP_DWC3_GSNPSID));
+    /* DWC3 reset + clamp, USB2 PHY off/on (host), DWC3 release, Mu's core init:
+       usb_guest_reset_seq.c (register order host-tested in tests/usb_guest_reset_seq_test.c). */
+    const struct usb_reset_io io = {
+        .read32 = usb_rs_read32,
+        .write32 = usb_rs_write32,
+        .udelay = usb_rs_udelay,
+        .evt_done = usb_rs_evt_done,
+    };
+    const struct usb_reset_regs regs = {.ph = ph, .u2 = u2, .core = core, .dwc3 = dwc3};
+    struct usb_reset_result res = {0};
+    if (usb_guest_reset_seq(&io, &regs, &res) < 0) {
+        printf("usb: ordered reset: DWC3 ID 0x%x unexpected, stopping\n", res.snpsid);
         return -1;
     }
 
-    /* 5. Mu's Dwc3XhciCoreInit + AppleUsbTypeCBringupDxeInitializeUsbController */
-    set32(dwc3 + GP_DWC3_GCTL, GP_DWC3_GCTL_CORESOFTRESET);
-    set32(dwc3 + GP_DWC3_GUSB3PIPECTL, GP_DWC3_PHYSOFTRST);
-    set32(dwc3 + GP_DWC3_GUSB2PHYCFG, GP_DWC3_PHYSOFTRST);
-    mdelay(100);
-    clear32(dwc3 + GP_DWC3_GUSB3PIPECTL, GP_DWC3_PHYSOFTRST);
-    clear32(dwc3 + GP_DWC3_GUSB2PHYCFG, GP_DWC3_PHYSOFTRST);
-    mdelay(100);
-    clear32(dwc3 + GP_DWC3_GCTL, GP_DWC3_GCTL_CORESOFTRESET);
-    /* SCALEDOWN=0, DISSCRAMBLE=0, PRTCAPDIR=host; DSBLCLKGTNG=0 only with clock power-opt */
-    u32 gctl_clear = (3 << 4) | BIT(3) | (3 << 12);
-    if (((read32(dwc3 + GP_DWC3_GHWPARAMS1) >> 24) & 3) == 1)
-        gctl_clear |= BIT(0);
-    mask32(dwc3 + GP_DWC3_GCTL, gctl_clear, 1 << 12);
-    write32(dwc3 + GP_APPLE_CIO_LFPS, 0x0f800f80);
-    write32(dwc3 + GP_APPLE_CIO_BW_NGT, 0x0fc00fc0);
-    mask32(dwc3 + GP_APPLE_CIO_LINK_TIMER, 0x00ffffff, 0x00140a10);
-    write32(dwc3 + GP_DWC3_GUSB2PHYCFG, read32(dwc3 + GP_DWC3_GUSB2PHYCFG));
-    set32(dwc3 + GP_DWC3_GFLADJ, BIT(7) | 0x20);
-    mask32(dwc3 + GP_DWC3_GSBUSCFG0, 0xff, 0x0f);
-    set32(dwc3 + GP_DWC3_GSBUSCFG1, 0xf00);
-
     printf("usb: ordered reset done: GCTL=0x%x GUSB2PHYCFG=0x%x SIG=0x%x aon=0x%x\n",
-           read32(dwc3 + GP_DWC3_GCTL), read32(dwc3 + GP_DWC3_GUSB2PHYCFG), read32(u2 + U2_SIG),
-           read32(ph + PIPEHANDLER_AON_GEN));
+           read32(dwc3 + USBRS_DWC3_GCTL), read32(dwc3 + USBRS_DWC3_GUSB2PHYCFG),
+           read32(u2 + U2_SIG), read32(ph + PIPEHANDLER_AON_GEN));
     return 0;
 }
 
@@ -816,15 +771,56 @@ void usb_guest_port_print_status(void)
         printf("HV: hpm1 not initialised\n");
         return;
     }
+    spin_lock(&usb_guest_tps_lock);
     int r1 = tps6598x_read(usb_guest_tps, 0x03, mode, 4);
     int r2 = tps6598x_read(usb_guest_tps, 0x1a, status, 4);
     int r3 = tps6598x_read(usb_guest_tps, 0x20, &power, 1);
     int r4 = tps6598x_read(usb_guest_tps, 0x14, ev, 9);
+    spin_unlock(&usb_guest_tps_lock);
     printf("HV: hpm1 mode='%c%c%c%c'(%d) status=%02x%02x%02x%02x(%d) power=%u(%d) "
            "int_event=%02x%02x%02x%02x%02x%02x%02x%02x%02x(%d)\n",
            mode[0] ? mode[0] : '?', mode[1] ? mode[1] : '?', mode[2] ? mode[2] : '?',
            mode[3] ? mode[3] : '?', r1, status[3], status[2], status[1], status[0], r2, power,
            r3, ev[8], ev[7], ev[6], ev[5], ev[4], ev[3], ev[2], ev[1], ev[0], r4);
+}
+
+/* TPS6598x-family register map (Linux drivers/usb/typec/tipd/core.c, tps6598x.h). */
+#define HPM_REG_INT_EVENT1  0x14
+#define HPM_REG_STATUS      0x1a
+#define HPM_REG_DATA_STATUS 0x5f
+
+/*
+ * Read-only sample of the guest port's controller for the hot-plug watch (hv_usb_hotplug.c):
+ * STATUS and DATA_STATUS, plus INT_EVENT1 when asked (logged only: m1n1 never clears it).
+ * Never waits for the trace tick: returns -2 when the other reader holds the bus.
+ */
+int usb_guest_port_hpm_sample(struct usb_hpm_sample *s, u32 what)
+{
+    u8 b[8] = {0};
+
+    s->ok = s->data_ok = s->event_ok = false;
+    if (!usb_guest_tps)
+        return -1;
+    if (!spin_try_lock(&usb_guest_tps_lock))
+        return -2;
+    if (tps6598x_read(usb_guest_tps, HPM_REG_STATUS, b, 4) == 4) {
+        s->status = b[0] | (b[1] << 8) | (b[2] << 16) | ((u32)b[3] << 24);
+        s->ok = true;
+    }
+    if (s->ok && (what & USB_HPM_DATA) &&
+        tps6598x_read(usb_guest_tps, HPM_REG_DATA_STATUS, b, 4) == 4) {
+        s->data_status = b[0] | (b[1] << 8) | (b[2] << 16) | ((u32)b[3] << 24);
+        s->data_ok = true;
+    }
+    if (s->ok && (what & USB_HPM_EVENT) &&
+        tps6598x_read(usb_guest_tps, HPM_REG_INT_EVENT1, b, 8) == 8) {
+        s->int_event = 0;
+        for (int i = 7; i >= 0; i--)
+            s->int_event = (s->int_event << 8) | b[i];
+        s->event_ok = true;
+    }
+    spin_unlock(&usb_guest_tps_lock);
+    return s->ok ? 0 : -1;
 }
 
 void usb_hpm_restore_irqs(bool force)
