@@ -530,6 +530,11 @@ void hv_psci_update_power_level_limits(void) {
    unsigned int nodes_index[PSCI_MAX_POWER_LEVEL];
    unsigned int temp_index[PSCI_MAX_POWER_LEVEL];
 
+   // "no node yet": the first CPU of every node must take the branch below (the array was
+   // read uninitialised before)
+   for(j = 0; j < (int)PSCI_MAX_POWER_LEVEL; j++) {
+      nodes_index[j] = ~0U;
+   }
    for(cpu_index = 0; cpu_index < psci_num_cores; cpu_index++) {
       hv_psci_get_parent_nodes(cpu_index, PSCI_MAX_POWER_LEVEL, temp_index);
       for(j = PSCI_MAX_POWER_LEVEL - 1; j >= 0; j--) {
@@ -830,12 +835,19 @@ void hv_psci_set_non_cpu_power_domain_node_local_state(unsigned int parent_index
 //    Highest power level to be powered down.
 //
 unsigned int hv_psci_find_max_off_level(const psci_power_state_status_t *state_info) {
-   for(int i = PSCI_MAX_POWER_LEVEL; i >= PSCI_CPU_POWER_LEVEL; i--) {
+   for(int i = (int)PSCI_MAX_POWER_LEVEL; i >= (int)PSCI_CPU_POWER_LEVEL; i--) {
       int result = (((state_info->power_domain_state[i]) > PSCI_MAX_RETENTION_STATE) && ((state_info->power_domain_state[i]) <= PSCI_MAX_OFF_STATE)) ? 1 : 0;
       if(result != 0) {
          return (unsigned int)i;
       }
    }
+   //
+   // No level is powered down (all ON or retention): like TF-A's psci_find_max_off_lvl().
+   // The loop used to compare against PSCI_CPU_POWER_LEVEL (0U) unsigned, so it never
+   // stopped at level 0 and read power_domain_state[-1], [-2], ... until something there
+   // looked like an OFF state; the function also had no return after the loop.
+   //
+   return PSCI_INVALID_LEVEL;
 }
 
 //
