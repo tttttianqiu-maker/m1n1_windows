@@ -209,6 +209,15 @@ const u8 dchid_guest_kbd_desc[] = {
     0x09, 0x03,       /*   Usage (0x03): Apple Fn byte */
     0x95, 0x01,       /*   Report Count (1) */
     0x81, 0x02,       /*   Input (Data, Var, Abs) */
+    0x05, 0x08,       /*   Usage Page (LEDs) */
+    0x19, 0x01,       /*   Usage Minimum (Num Lock) */
+    0x29, 0x05,       /*   Usage Maximum (Kana) */
+    0x25, 0x01,       /*   Logical Maximum (1) */
+    0x75, 0x01,       /*   Report Size (1) */
+    0x95, 0x05,       /*   Report Count (5) */
+    0x91, 0x02,       /*   Output (Data, Var, Abs): LEDs (AVHD VERSION 2) */
+    0x95, 0x03,       /*   Report Count (3) */
+    0x91, 0x01,       /*   Output (Const): padding */
     0xc0,             /* End Collection */
     0x05, 0x0c,       /* Usage Page (Consumer) */
     0x09, 0x01,       /* Usage (Consumer Control) */
@@ -438,6 +447,147 @@ bool dchid_hid_scan(const u8 *desc, size_t len, u8 report_id, u32 *input_bits, i
     return true;
 }
 
+bool dchid_hid_find_leds(const u8 *desc, size_t len, struct dchid_led_map *map)
+{
+    struct {
+        u32 page, size, count, id;
+    } g = {0, 0, 0, 0}, stack[4];
+    unsigned int sp = 0;
+    u32 usages[16];
+    bool short_usage[16];
+    unsigned int nusages = 0;
+    u32 umin = 0, umax = 0;
+    bool umin_short = false, umax_short = false, range = false;
+    u32 out_bits[256];
+    size_t i = 0;
+
+    if (!map)
+        return false;
+    memset(map, 0, sizeof(*map));
+    for (int l = 0; l < DCHID_LED_COUNT; l++)
+        map->bit[l] = -1;
+    memset(out_bits, 0, sizeof(out_bits));
+    if (!desc)
+        return false;
+    while (i < len) {
+        u8 b = desc[i];
+        if (b == 0xfe) { /* long item */
+            if (i + 2 >= len)
+                return false;
+            i += 3 + desc[i + 1];
+            continue;
+        }
+        unsigned int size = (b & 3) == 3 ? 4 : (b & 3);
+        unsigned int type = (b >> 2) & 3, tag = b >> 4;
+        if (i + 1 + size > len)
+            return false;
+        u32 v = hid_item_value(desc + i + 1, size);
+        i += 1 + size;
+
+        if (type == 1) { /* global */
+            switch (tag) {
+                case 0:
+                    g.page = v;
+                    break;
+                case 7:
+                    g.size = v;
+                    break;
+                case 8:
+                    if (v > 255)
+                        return false;
+                    g.id = v;
+                    break;
+                case 9:
+                    g.count = v;
+                    break;
+                case 10:
+                    if (sp == 4)
+                        return false;
+                    stack[sp++] = g;
+                    break;
+                case 11:
+                    if (!sp)
+                        return false;
+                    g = stack[--sp];
+                    break;
+                default:
+                    break;
+            }
+        } else if (type == 2) { /* local */
+            if (tag == 0 && nusages < 16) {
+                usages[nusages] = v;
+                short_usage[nusages++] = size < 4;
+            } else if (tag == 1) {
+                umin = v;
+                umin_short = size < 4;
+                range = true;
+            } else if (tag == 2) {
+                umax = v;
+                umax_short = size < 4;
+                range = true;
+            }
+        } else if (type == 0) { /* main */
+            /* Output item */
+            if (tag == 9) {
+                u64 field = (u64)g.size * g.count;
+                if (field > 0x800 || out_bits[g.id] + field > 0x800)
+                    return false;
+                bool mine = !map->found || map->report_id == g.id;
+                if ((v & 3) == 2 && g.size == 1 && mine) { /* data, variable */
+                    u32 lo = umin_short ? (g.page << 16) | umin : umin;
+                    u32 hi = umax_short ? (g.page << 16) | umax : umax;
+                    for (u32 e = 0; e < g.count && e < 64; e++) {
+                        u32 u;
+                        if (e < nusages)
+                            u = short_usage[e] ? (g.page << 16) | usages[e] : usages[e];
+                        else if (range && lo + e <= hi)
+                            u = lo + e;
+                        else
+                            u = 0;
+                        u32 page = u >> 16, id = u & 0xffff;
+                        if (page == 0x08 && id >= 1 && id <= DCHID_LED_COUNT &&
+                            map->bit[id - 1] < 0) {
+                            map->found = true;
+                            map->report_id = (u8)g.id;
+                            map->bit[id - 1] = (int)(out_bits[g.id] + e);
+                        }
+                    }
+                }
+                out_bits[g.id] += (u32)field;
+            }
+            if (tag == 8 || tag == 9 || tag == 10 || tag == 11) {
+                nusages = 0;
+                range = false;
+                umin = umax = 0;
+            }
+        }
+    }
+    if (map->found)
+        map->bytes = (u8)((out_bits[map->report_id] + 7) / 8);
+    return true;
+}
+
+size_t dchid_led_report(const struct dchid_led_map *map, u8 guest_leds, u8 *out, size_t cap)
+{
+    size_t id_bytes, n;
+
+    if (!map || !map->found || !out || !map->bytes)
+        return 0;
+    id_bytes = map->report_id ? 1 : 0;
+    n = id_bytes + map->bytes;
+    if (n > cap)
+        return 0;
+    memset(out, 0, n);
+    if (id_bytes)
+        out[0] = map->report_id;
+    for (int l = 0; l < DCHID_LED_COUNT; l++) {
+        int bit = map->bit[l];
+        if (bit >= 0 && (guest_leds & (1u << l)))
+            out[id_bytes + (size_t)bit / 8] |= (u8)(1u << (bit % 8));
+    }
+    return n;
+}
+
 static bool fn_bit_get(const u8 *map, u8 key)
 {
     return map[key >> 3] & (1 << (key & 7));
@@ -467,22 +617,71 @@ static u8 fn_layer(u8 key)
 void dchid_kbd_fn_translate(struct dchid_fn_state *st, u8 report[DCHID_KBD_REPORT_LEN], bool fn)
 {
     u8 now[32] = {0};
+    int w = 3;
 
     for (int b = 3; b < 9; b++) {
         u8 k = report[b];
-        if (k < 4) /* 0 none, 1-3 error/rollover codes */
+        if (k < 4) { /* 0 none, 1-3 error/rollover codes */
+            if (k)
+                report[w++] = k;
             continue;
+        }
         fn_bit_set(now, k, true);
-        if (!fn_bit_get(st->down, k)) /* new press: remember the Fn state */
-            fn_bit_set(st->with_fn, k, fn);
+        if (!fn_bit_get(st->down, k)) { /* new press: remember the Fn state */
+            bool layer = fn;
+            /* Fn lock swaps F-keys and media keys for the top row */
+            if (k >= DCHID_KEY_F1 && k <= DCHID_KEY_F12)
+                layer = fn != st->fnlock;
+            fn_bit_set(st->with_fn, k, layer);
+            if (k == DCHID_KEY_ESC && fn) {
+                st->fnlock = !st->fnlock;
+                fn_bit_set(st->swallow, k, true);
+            }
+        }
+        if (fn_bit_get(st->swallow, k))
+            continue; /* Fn+Esc stays out of the report until released */
         u8 to = fn_layer(k);
         if (to && fn_bit_get(st->with_fn, k))
-            report[b] = to;
+            k = to;
+        report[w++] = k;
     }
+    while (w < 9)
+        report[w++] = 0;
     for (unsigned int i = 0; i < sizeof(now); i++) {
         st->with_fn[i] &= now[i];
+        st->swallow[i] &= now[i];
         st->down[i] = now[i];
     }
+}
+
+bool dchid_kbd_globe(struct dchid_fn_state *st, const u8 report[DCHID_KBD_REPORT_LEN], bool fn)
+{
+    bool busy = report[1] != 0; /* modifiers */
+    bool tap = false;
+
+    for (int b = 3; b < 9; b++)
+        if (report[b])
+            busy = true;
+    if (fn && !st->fn_down)
+        st->globe_tap = !busy;
+    else if (fn && busy)
+        st->globe_tap = false;
+    else if (!fn && st->fn_down)
+        tap = st->globe_tap && !busy;
+    if (!fn)
+        st->globe_tap = false;
+    st->fn_down = fn;
+    return tap;
+}
+
+void dchid_kbd_globe_reports(u8 out[DCHID_GLOBE_REPORTS][DCHID_KBD_REPORT_LEN])
+{
+    memset(out, 0, DCHID_GLOBE_REPORTS * DCHID_KBD_REPORT_LEN);
+    out[0][0] = DCHID_KBD_REPORT_ID;
+    out[0][1] = 0x08; /* Left GUI */
+    out[1][0] = DCHID_KBD_REPORT_ID;
+    out[1][1] = 0x08;
+    out[1][3] = 0x2c; /* Space */
 }
 
 static u16 fn_media(u8 key)

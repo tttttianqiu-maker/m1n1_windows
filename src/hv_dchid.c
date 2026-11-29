@@ -127,6 +127,15 @@ static u32 report_log_budget = 24;
 static u32 kbd_other_reports;
 
 /*
+ * Keyboard LEDs (AVHD VERSION 2): the guest writes its LED output report byte
+ * to KBD_LEDS from any context; process_actions sends it to the MTP keyboard.
+ * After a failed command no more are sent (the keyboard keeps working).
+ */
+static struct dchid_led_map kbd_led_map;
+static u32 guest_leds;
+static bool leds_pending, leds_failed, leds_sent_once;
+
+/*
  * What the guest does with the AVHD page (EXP-049 follow-up): the driver's
  * PrepareHardware reads MAGIC, its timer reads STATUS/RX_LEN, the keyboard
  * load reads DESC_LEN + the DESC window, every drained report is a POP.
@@ -314,6 +323,11 @@ static bool avhd_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int 
                 dchid_vq_pop(&vq);
                 spin_unlock(&vhid_lock);
                 break;
+            case HV_AVHD_KBD_LEDS:
+                /* sent by process_actions (synchronous MTP command) */
+                guest_leds = (u32)*val & DCHID_LED_MASK;
+                leds_pending = true;
+                break;
             default:
                 break;
         }
@@ -329,7 +343,14 @@ static bool avhd_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int 
         dchid_vq_flush(&vq);
         spin_unlock(&vhid_lock);
     } else if (off == 0x004) {
-        v = 1;
+        v = HV_AVHD_VERSION;
+    } else if (off == HV_AVHD_KBD_LEDS) {
+        v = guest_leds;
+    } else if (off == HV_AVHD_FEATURES) {
+        if (kbd_led_map.found && kbd_led_map.bit[DCHID_LED_CAPS] >= 0 && !leds_failed)
+            v |= HV_AVHD_FEATURE_CAPS_LED;
+        if (kbd_fn.fnlock)
+            v |= HV_AVHD_FEATURE_FN_LOCK;
     } else if (off == 0x008) {
         v = vhid_status();
         avhd_first(++avhd_tm.status, "read STATUS (driver readiness poll)");
@@ -424,6 +445,16 @@ static void handle_event(const u8 *p, size_t len)
                         } else {
                             printf("dchid:   keyboard descriptor did not parse: no Fn layer\n");
                         }
+                        if (dchid_hid_find_leds(i->desc, i->desc_len, &kbd_led_map) &&
+                            kbd_led_map.found)
+                            printf("dchid:   keyboard LED output report %u (%u bytes), Caps Lock "
+                                   "%s%d\n",
+                                   kbd_led_map.report_id, kbd_led_map.bytes,
+                                   kbd_led_map.bit[DCHID_LED_CAPS] >= 0 ? "at bit " : "absent ",
+                                   kbd_led_map.bit[DCHID_LED_CAPS]);
+                        else
+                            printf("dchid:   keyboard has no LED output report: Caps Lock LED "
+                                   "stays off\n");
                     }
                 } else {
                     printf("dchid:   %s HID descriptor too large (%u)\n", i->name,
@@ -510,8 +541,22 @@ static void handle_report(int idx, const u8 *p, size_t len)
              */
             if (kbd_iso)
                 dchid_kbd_iso_swap(r);
-            /* hid-apple Fn layer: Fn+Backspace = Delete, Fn+arrows = PgUp/PgDn/Home/End */
+            /* Globe key tapped alone: Win+Space (input language), before Fn's release */
+            if (dchid_kbd_globe(&kbd_fn, r, fn)) {
+                u8 g[DCHID_GLOBE_REPORTS][DCHID_KBD_REPORT_LEN];
+                dchid_kbd_globe_reports(g);
+                for (int n = 0; n < DCHID_GLOBE_REPORTS; n++)
+                    vhid_push(0, g[n], sizeof(g[n]));
+            }
+            /*
+             * hid-apple Fn layer: Fn+Backspace = Delete, Fn+arrows = PgUp/PgDn/Home/End;
+             * Fn+Esc toggles the Fn lock (top row media keys without Fn).
+             */
+            bool fnlock = kbd_fn.fnlock;
             dchid_kbd_fn_translate(&kbd_fn, r, fn);
+            if (kbd_fn.fnlock != fnlock)
+                printf("dchid: Fn lock %s (F1-F12 %s)\n", kbd_fn.fnlock ? "on" : "off",
+                       kbd_fn.fnlock ? "are media keys, Fn+F-key = F-key" : "are F-keys");
             /* `j613 kbdlight on`: Fn+F5/F6 dim/brighten the keyboard in m1n1 */
             if (hv_kbdlight_enabled()) {
                 int step = dchid_kbd_fn_backlight(&kbd_fn, r);
@@ -853,6 +898,23 @@ static void process_actions(void)
 
     if (mt_idx >= 0 && ifaces[mt_idx].enabled && !mt_started && mt_fw)
         mt_start();
+
+    if (leds_pending && kbd_idx >= 0 && ifaces[kbd_idx].ready) {
+        u8 out[16];
+        size_t n = leds_failed ? 0 : dchid_led_report(&kbd_led_map, (u8)guest_leds, out,
+                                                      sizeof(out));
+        leds_pending = false;
+        if (n) {
+            /* Linux dockchannel-hid: HID_OUTPUT_REPORT, REQ_SET_REPORT on the command channel */
+            if (dc_cmd(kbd_idx, DCHID_TYPE_OUTPUT, DCHID_REQ_SET, out, n, NULL, 0) < 0) {
+                leds_failed = true;
+                printf("dchid: keyboard LED report failed, Caps Lock LED disabled\n");
+            } else if (!leds_sent_once) {
+                leds_sent_once = true;
+                printf("dchid: keyboard LEDs 0x%x from the guest sent\n", guest_leds);
+            }
+        }
+    }
 }
 
 /* ---------- public ---------- */
