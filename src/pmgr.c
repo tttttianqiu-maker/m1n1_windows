@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "pmgr.h"
+#include "pmgr_ps_policy.h"
 #include "adt.h"
 #include "string.h"
 #include "types.h"
@@ -17,6 +18,11 @@
 #define PMGR_PS_TARGET    GENMASK(3, 0)
 
 #define PMGR_POLL_TIMEOUT 10000
+
+_Static_assert(PMGR_PS_POLICY_AUTO_ENABLE == PMGR_AUTO_ENABLE, "PMGR PS layout");
+_Static_assert(PMGR_PS_POLICY_WAS_CLKGATED == PMGR_WAS_CLKGATED, "PMGR PS layout");
+_Static_assert(PMGR_PS_POLICY_WAS_PWRGATED == PMGR_WAS_PWRGATED, "PMGR PS layout");
+_Static_assert(PMGR_PS_POLICY_TARGET == PMGR_PS_TARGET, "PMGR PS layout");
 
 #define PMGR_FLAG_VIRTUAL 0x10
 
@@ -77,7 +83,7 @@ static uintptr_t pmgr_get_psreg(u8 idx)
 
 int pmgr_set_mode(uintptr_t addr, u8 target_mode)
 {
-    mask32(addr, PMGR_PS_TARGET, FIELD_PREP(PMGR_PS_TARGET, target_mode));
+    write32(addr, pmgr_ps_set_value(read32(addr), target_mode));
     if (poll32(addr, PMGR_PS_ACTUAL, FIELD_PREP(PMGR_PS_ACTUAL, target_mode), PMGR_POLL_TIMEOUT) <
         0) {
         printf("pmgr: timeout while trying to set mode %x for device at 0x%lx: %x\n", target_mode,

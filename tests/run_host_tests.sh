@@ -13,6 +13,7 @@ chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
 cpufreq_state_test
+pmgr_ps_policy_test
 cyc_ovrd_policy_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
@@ -323,6 +324,8 @@ for name in "$@"; do
             sources="$sources src/usb_dwc3_bulk_state.c"
             ;;
         cyc_ovrd_policy_test)
+            ;;
+        pmgr_ps_policy_test)
             ;;
         *)
             echo "unknown host test: $name" >&2
