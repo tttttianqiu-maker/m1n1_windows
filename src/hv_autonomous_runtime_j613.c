@@ -519,6 +519,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
     if (!read_switches(rt)) {
         save_log(rt, "after VALIDATE (standalone off), before the proxy fallback");
         nvme_shutdown();
+        rt->setup.nvme_up = false; /* runtime_failed() must not shut it down twice */
         return false;
     }
     if (rt->config.mtp && rt->config.trackpad)
@@ -563,6 +564,7 @@ fail:
     hv_j613_wifi_discard();
     save_log(rt, "after VALIDATE failed, before the proxy fallback");
     nvme_shutdown();
+    rt->setup.nvme_up = false;
     return false;
 }
 
@@ -635,6 +637,11 @@ static void runtime_failed(enum hv_autonomous_stage stage, struct hv_autonomous_
     struct hv_autonomous_fallback plan = hv_autonomous_fallback_plan(&rt->setup);
 
     UNUSED(status);
+    /* The log goes to the ESP first, while NVMe is still up and the guest has
+     * not started (VALIDATE saved it itself before its own NVMe shutdown). */
+    if (stage != HV_AUTONOMOUS_STAGE_VALIDATE)
+        save_log(rt, plan.reboot ? "after a stage failed, before the reboot"
+                                 : "after a stage failed, before the proxy fallback");
     if (plan.shutdown_nvme)
         nvme_shutdown();
     rt->setup.nvme_up = false;
@@ -668,12 +675,7 @@ enum hv_autonomous_result hv_autonomous_prepare_j613(const struct hv_autonomous_
     hv_j613_log_start(layout->phys_base);
     result = hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);
     hv_j613_wifi_discard(); /* a failed launch keeps no Wi-Fi key in the heap */
-    if (result != HV_AUTONOMOUS_RESULT_OK) {
-        /* VALIDATE saved (and shut NVMe down) itself; later stages fail
-         * with NVMe still up and the guest not started. */
-        if (status->stage != HV_AUTONOMOUS_STAGE_VALIDATE)
-            save_log(&runtime, "after a stage failed, before the proxy fallback");
-        hv_j613_log_stop();
-    }
+    if (result != HV_AUTONOMOUS_RESULT_OK)
+        hv_j613_log_stop(); /* runtime_failed() saved it before NVMe went down */
     return result;
 }
