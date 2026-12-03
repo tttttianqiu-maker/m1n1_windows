@@ -75,6 +75,13 @@ static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char
         return parse_bool(v, vn, &c->battery);
     if (equals(k, kn, "usb_reset"))
         return parse_bool(v, vn, &c->usb_reset);
+    if (equals(k, kn, "clock"))
+        return hv_j613_clock_parse(v, vn, &c->clock);
+    /* One zone source only: a second tz= / utc_offset_minutes= is an error. */
+    if (equals(k, kn, "tz"))
+        return !c->tz.set && hv_j613_tz_parse(v, vn, &c->tz);
+    if (equals(k, kn, "utc_offset_minutes"))
+        return !c->tz.set && hv_j613_tz_parse_minutes(v, vn, &c->tz);
     if (equals(k, kn, "kbdlight")) {
         if (equals(v, vn, "off")) {
             c->kbdlight = HV_J613_KBDLIGHT_OFF;

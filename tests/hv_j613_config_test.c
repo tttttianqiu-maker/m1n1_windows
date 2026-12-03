@@ -29,7 +29,28 @@ static void test_config(void)
            c.screen_rows == 64 && !c.trackpad && c.unknown_keys == 0);
     assert(parse("kbdlight=on\n", &c) && c.kbdlight == 3);
     assert(parse("kbdlight=off\n", &c) && c.kbdlight == HV_J613_KBDLIGHT_OFF);
-    assert(parse("wifi=on\nclock=on\nstandalone=on\n", &c) && c.standalone && c.unknown_keys == 2);
+    assert(parse("wifi=on\nfuture=on\nstandalone=on\n", &c) && c.standalone && c.unknown_keys == 2);
+
+    /* Wall clock: default on (the RTC) in UTC, as a missing firmware/clock. */
+    hv_j613_config_defaults(&c);
+    assert(c.clock.mode == HV_J613_CLOCK_ON && !c.tz.set);
+    assert(parse("clock=off\n", &c) && c.clock.mode == HV_J613_CLOCK_OFF && c.unknown_keys == 0);
+    assert(parse("clock=2024-04-02T08:30\n", &c) && c.clock.mode == HV_J613_CLOCK_FIXED &&
+           c.clock.fixed_local == 1712046600);
+    assert(parse("clock = 2024-04-02 08:30 # space separator too\n", &c) &&
+           c.clock.fixed_local == 1712046600);
+    assert(parse("tz=CET-1CEST,M3.5.0,M10.5.0/3\n", &c) && c.tz.set && c.tz.has_dst &&
+           c.tz.std_offset == 3600 && c.tz.dst_offset == 7200);
+    assert(parse("utc_offset_minutes=-300\n", &c) && c.tz.set && !c.tz.has_dst &&
+           c.tz.std_offset == -18000);
+    assert(!parse("standalone=on\nclock=yesterday\n", &c) && !c.standalone && c.error_line == 2);
+    assert(!parse("clock=2024-02-30\n", &c) && c.error_line == 1);
+    assert(!parse("tz=CET-1CEST\n", &c)); /* DST without rules */
+    assert(!parse("utc_offset_minutes=900\n", &c));
+    /* one zone source: a second one makes the file invalid */
+    assert(!parse("tz=UTC0\nutc_offset_minutes=60\n", &c) && c.error_line == 2);
+    assert(!parse("utc_offset_minutes=60\ntz=UTC0\n", &c) && c.error_line == 2);
+    assert(!parse("tz=UTC0\ntz=UTC0\n", &c) && c.error_line == 2);
 
     /* Invalid values or lines: whole file invalid, defaults (standalone off). */
     assert(!parse("standalone=on\nkbdlight=9\n", &c) && !c.standalone && c.error_line == 2);
