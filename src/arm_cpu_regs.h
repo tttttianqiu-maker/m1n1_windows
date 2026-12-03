@@ -604,6 +604,14 @@
 #define ICC_RPR_EL1 sys_reg(3, 0, 12, 11, 3)
 #define ICC_IGRPEN1_EL1 sys_reg(3, 0, 12, 12, 7)
 #define ICC_IAR1_EL1 sys_reg(3, 0, 12, 12, 0)
+/* also trapped by ICH_HCR_EL2.TALL1 (HPPIR1, AP1Rn) and TC (ASGI1R, SGI0R); Linux sysreg.h */
+#define ICC_HPPIR1_EL1 sys_reg(3, 0, 12, 12, 2)
+#define ICC_AP1R0_EL1 sys_reg(3, 0, 12, 9, 0)
+#define ICC_AP1R1_EL1 sys_reg(3, 0, 12, 9, 1)
+#define ICC_AP1R2_EL1 sys_reg(3, 0, 12, 9, 2)
+#define ICC_AP1R3_EL1 sys_reg(3, 0, 12, 9, 3)
+#define ICC_ASGI1R_EL1 sys_reg(3, 0, 12, 11, 6)
+#define ICC_SGI0R_EL1 sys_reg(3, 0, 12, 11, 7)
 //
 // Registers common to both interrupt groups. These are trapped by ICH_HCR_EL2.TC, not
 // by TALL1, and the hypervisor has to serve them once trapping is on -- otherwise EDK2's

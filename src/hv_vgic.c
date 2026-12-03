@@ -573,7 +573,6 @@ vgicv3_its *interrupt_translation_service;
 static u64 dist_base, redist_base, its_base;
 static u16 num_cpus;
 static bool vgic_inited;
-static u64 igrpen1;
 
 static bool handle_vgic_its_access(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
 {
@@ -1108,10 +1107,17 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
             }
             register_handled = true;
         }
-        else if ( (register_handled == false) && (relative_addr >= GIC_DIST_IPRIORITYR0) && (relative_addr <= GIC_DIST_IPRIORITYR254) ) {
+        else if ( (register_handled == false) && (relative_addr >= GIC_DIST_IPRIORITYR0) && (relative_addr <= GIC_DIST_IPRIORITYR254 + 3) ) {
             u32 reg_num;
             reg_num = (relative_addr - GIC_DIST_IPRIORITYR0) / 4;
-            distributor->gicd_interrupt_priority_regs[reg_num] = *val;
+            //
+            // Byte-accessible (Arm IHI 0069, GICD_IPRIORITYR<n>): a byte write sets one
+            // INTID's priority. Storing the byte as the whole register zeroed the other
+            // three priorities and put this one in the lane of INTID 4n.
+            //
+            distributor->gicd_interrupt_priority_regs[reg_num] =
+                hv_vgic_prio_reg_write(distributor->gicd_interrupt_priority_regs[reg_num],
+                                       (relative_addr - GIC_DIST_IPRIORITYR0) % 4, width, *val);
             vgic_log("HV vGIC DEBUG [INFO] [Distributor]: interrupt priority register %d = 0x%llx\n", reg_num, *val);
             register_handled = true;
             //unimplemented_reg_accessed = true;
@@ -1275,10 +1281,11 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
             *val = distributor->gicd_interrupt_clear_active_regs[reg_num];
             register_handled = true;
         }
-        else if ( (register_handled == false) && (relative_addr >= GIC_DIST_IPRIORITYR0) && (relative_addr <= GIC_DIST_IPRIORITYR254) ) {
+        else if ( (register_handled == false) && (relative_addr >= GIC_DIST_IPRIORITYR0) && (relative_addr <= GIC_DIST_IPRIORITYR254 + 3) ) {
             u32 reg_num;
             reg_num = (relative_addr - GIC_DIST_IPRIORITYR0) / 4;
-            *val = distributor->gicd_interrupt_priority_regs[reg_num];
+            *val = hv_vgic_prio_reg_read(distributor->gicd_interrupt_priority_regs[reg_num],
+                                         (relative_addr - GIC_DIST_IPRIORITYR0) % 4, width);
             vgic_log("HV vGIC DEBUG [INFO] [Distributor]: interrupt priority register %d = 0x%llx\n", reg_num, *val);
             register_handled = true;
         }
@@ -1560,6 +1567,14 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 }
                 redistributors[cpu_num].sgi_region.gicr_isactiver0 = value_is_enabler;
                 redistributors[cpu_num].sgi_region.gicr_icactiver0 = value_ic_enabler;
+                //
+                // Clear-enable: the counterpart of the ISENABLER0 fix above. Without it a
+                // PPI or SGI the guest disabled stayed enabled in gicr_isenabler0, which
+                // is what hv_vgic3_irq_enabled() and the ISENABLER0 read report.
+                //
+                redistributors[cpu_num].sgi_region.gicr_isenabler0 =
+                    hv_vgic_redist_icenabler0_write(
+                        redistributors[cpu_num].sgi_region.gicr_isenabler0, (u32)*val);
                 register_handled = true;
                 break;
             case GIC_REDIST_ISPENDR0:
@@ -1694,36 +1709,35 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 // u32 reg_num;
                 reg_num = (relative_addr - GIC_REDIST_IPRIORITYR0) / 4;
                 reg_offset = (relative_addr - GIC_REDIST_IPRIORITYR0) % 4;
-
-                if(reg_offset == 0)
-                    redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num] = *val;
-                else{
-                    //TODO: handle width
-                    u8 *reg_u8 = (u8 *)&redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num];
-                    reg_u8 += reg_offset;
-                    *reg_u8 = *val & 0xFF;
-                }
+                //
+                // Byte-accessible: a byte write at lane 0 used to store the byte as the
+                // whole register, zeroing the priorities of the other three SGIs.
+                //
+                redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num] =
+                    hv_vgic_prio_reg_write(
+                        redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num],
+                        reg_offset, width, *val);
                 register_handled = true;
                 break;
             case GIC_REDIST_IPRIORITYR4 ... GIC_REDIST_IPRIORITYR7 + 3:
                 // u32 reg_num;
                 reg_num = (relative_addr - GIC_REDIST_IPRIORITYR4) / 4;
                 reg_offset = (relative_addr - GIC_REDIST_IPRIORITYR4) % 4;
-                if(reg_offset == 0)
-                    redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num] = *val;
-                else{
-                    //TODO: handle width
-                    u8 *reg_u8 = (u8 *)&redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num];
-                    reg_u8 += reg_offset;
-                    *reg_u8 = *val & 0xFF;
-                }
+                redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num] =
+                    hv_vgic_prio_reg_write(
+                        redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num],
+                        reg_offset, width, *val);
                 register_handled = true;
                 break;
             default:
                 //
-                // an unimplemented register.
+                // an unimplemented register: write-ignored. Returning false here made
+                // the data abort unhandled, which stops the guest (Arm IHI 0069:
+                // reserved and unimplemented redistributor locations are RES0, i.e.
+                // RAZ/WI; the distributor handler above already treats them so).
                 //
                 unimplemented_reg_accessed = true;
+                register_handled = true;
                 break;
         }
     }
@@ -1784,7 +1798,13 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 register_handled = true;
                 break;
             case GIC_REDIST_SYNCR:
-                *val = redistributors[cpu_num].rd_region.gicr_iidr;
+                //
+                // Bit 0 is Busy, the rest RES0 (Arm IHI 0069, GICR_SYNCR). This returned
+                // GICR_IIDR (bit 0 set), so a guest waiting for an LPI invalidation to
+                // complete (Linux wait_for_syncr()) spun forever. Nothing is ever in
+                // flight here.
+                //
+                *val = 0;
                 register_handled = true;
                 break;
             //
@@ -1799,7 +1819,8 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 register_handled = true;
                 break;
             case GIC_REDIST_ICENABLER0:
-                *val = redistributors[cpu_num].sgi_region.gicr_icenabler0;
+                /* reads return the enable state, like GICR_ISENABLER0 (Arm IHI 0069) */
+                *val = redistributors[cpu_num].sgi_region.gicr_isenabler0;
                 register_handled = true;
                 break;
             case GIC_REDIST_ISPENDR0:
@@ -1839,14 +1860,9 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 reg_num = (relative_addr - GIC_REDIST_IPRIORITYR0) / 4;
                 reg_offset = (relative_addr - GIC_REDIST_IPRIORITYR0) % 4;
 
-                if(reg_offset == 0)
-                    *val = redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num];
-                else{
-                    //TODO: handle width
-                    u8 *reg_u8 = (u8 *)&redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num];
-                    reg_u8 += reg_offset;
-                    *val = *reg_u8;
-                }
+                *val = hv_vgic_prio_reg_read(
+                    redistributors[cpu_num].sgi_region.gicr_sgi_ipriority_reg[reg_num], reg_offset,
+                    width);
                 register_handled = true;
                 break;
             case GIC_REDIST_IPRIORITYR4 ... GIC_REDIST_IPRIORITYR7 + 3:
@@ -1862,21 +1878,18 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 // timer PPI (INTID 17) ended up priority 0, which the injected LR then
                 // carried, and the HAL bugchecked 0xC8 IRQL_UNEXPECTED_VALUE.
                 //
-                if(reg_offset == 0)
-                    *val = redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num];
-                else{
-                    //TODO: handle width
-                    u8 *reg_u8 = (u8 *)&redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num];
-                    reg_u8 += reg_offset;
-                    *val = *reg_u8;
-                }
+                *val = hv_vgic_prio_reg_read(
+                    redistributors[cpu_num].sgi_region.gicr_ppi_ipriority_reg[reg_num], reg_offset,
+                    width);
                 register_handled = true;
                 break;
             default:
                 //
-                // an unimplemented register.
+                // an unimplemented register: read-as-zero (see the write path).
                 //
+                *val = 0;
                 unimplemented_reg_accessed = true;
+                register_handled = true;
                 break;
         }
         
@@ -2129,8 +2142,19 @@ u8 hv_vgic3_get_priority_cpu(u64 intd, int cpu){
         reg_val = (u8 *)&redistributors[cpu].sgi_region.gicr_ppi_ipriority_reg[reg_num];
     }
     else{
-        reg_num = (intd - 32) / 4;
-        reg_offset = (intd - 32) % 4;
+        //
+        // GICD_IPRIORITYR<n> (offset 0x400 + 4n) holds INTIDs 4n..4n+3, and the MMIO
+        // handler stores register n at index n. Indexing with (intd - 32) / 4 read the
+        // priority of INTID intd - 32: AVHD (65) was injected with INTID 33's priority,
+        // xHCI (857) with INTID 825's - usually 0 (never programmed), the highest
+        // priority, which ignores the IRQL the guest set for the device. INTIDs past the
+        // array (1020..) also read one element beyond it.
+        //
+        u32 slot_reg, slot_byte;
+        if (!hv_vgic_dist_prio_slot((u32)intd, &slot_reg, &slot_byte))
+            return 0xff; // lowest priority: never preempts what the guest set up
+        reg_num = slot_reg;
+        reg_offset = slot_byte;
         reg_val = (u8 *)&distributor->gicd_interrupt_priority_regs[reg_num];
     }
     reg_val += reg_offset;
@@ -2154,6 +2178,16 @@ bool hv_vgic3_irq_enabled(u32 intid)
 int hv_vgic3_get_free_lr(void)
 {
     u64 elrsr = mrs(ICH_ELRSR_EL2);
+    //
+    // Only LR0-7 are reachable through hv_vgic3_read_lr()/hv_vgic3_write_lr(). On a core
+    // whose ICH_VTR_EL2.ListRegs reports more, an empty LR8+ would be handed out while
+    // LR0-7 are full and the write to it silently dropped - the interrupt lost, the
+    // caller (and a level route's masked AIC line) believing it was injected.
+    //
+    int usable = hv_vgic3_num_lrs();
+    if (usable > 8)
+        usable = 8;
+    elrsr &= (1ULL << usable) - 1;
     if (!elrsr)
         return -1;
     return __builtin_ctzll(elrsr);
@@ -2442,6 +2476,16 @@ int hv_vgic3_do_iar1(void){
     return intid;
 }
 
+u32 hv_vgic3_hppir1(void){
+    u64 lrs[HV_VGIC_DIAG_LR_COUNT] = {0};
+    int lr_count = hv_vgic3_num_lrs();
+    if (lr_count > (int)HV_VGIC_DIAG_LR_COUNT)
+        lr_count = HV_VGIC_DIAG_LR_COUNT;
+    for (int lr = 0; lr < lr_count; lr++)
+        lrs[lr] = hv_vgic3_read_lr(lr);
+    return hv_vgic_diag_hppir1(lrs, lr_count);
+}
+
 void hv_vgic3_do_eoir1(u64 reg){
     u32 intd = reg & ICH_LR_VIRTUAL_MASK;
     int trace_lr = -1;
@@ -2491,16 +2535,43 @@ void hv_vgic3_do_eoir1(u64 reg){
 }
 
 void hv_vgic3_set_igrpen1(u64 reg){
-    igrpen1 = reg;
     if(reg == 0){
-        for(int lr = 0; lr < hv_vgic3_num_lrs(); lr++)
+        for(int lr = 0; lr < hv_vgic3_num_lrs(); lr++) {
+            u64 lr_val = hv_vgic3_read_lr(lr);
             hv_vgic3_write_lr(lr, 0);
+            //
+            // A level route's AIC line is masked from injection until the guest's EOI
+            // (hv_exc_irq / hv_vgic3_do_eoir1). Dropping its LR here without unmasking
+            // left that device (e.g. the guest xHCI, vINTID 857) masked for good: the
+            // EOI never comes for an interrupt that is no longer in an LR. Unmask it so a
+            // still-asserted line is taken again, as the maintenance path does.
+            //
+            if ((lr_val >> ICH_LR_STATE_SHIFT) & ICH_LR_STATE_MASK) {
+                const struct hv_irq_route *route = hv_irq_route_from_vintid(
+                    (lr_val >> ICH_LR_VIRTUAL_SHIFT) & ICH_LR_VIRTUAL_MASK);
+                if (route && route->level)
+                    aic_set_mask(route->hw_irq, false);
+            }
+        }
     }
+    //
+    // ICC_IGRPEN1_EL1.Enable is ICH_VMCR_EL2.VENG1 for a virtual CPU interface (Arm IHI
+    // 0069, ICH_VMCR_EL2), and VENG1 is what hv_vgic3_update_vi() tests before raising
+    // HCR_EL2.VI. With the register trapped (TALL1) the write never reached VMCR, so a
+    // guest that disabled group 1 kept being interrupted.
+    //
+    u64 vmcr = mrs(ICH_VMCR_EL2);
+    if (reg & 1)
+        vmcr |= BIT(1);
+    else
+        vmcr &= ~BIT(1);
+    msr(ICH_VMCR_EL2, vmcr);
     hv_vgic3_update_vi();
 }
 
 u64 hv_vgic3_get_igrpen1(void){
-    return igrpen1;
+    /* per PE: VMCR is per CPU, the old global copy was whatever CPU wrote last */
+    return (mrs(ICH_VMCR_EL2) >> 1) & 1;
 }
 
 #endif

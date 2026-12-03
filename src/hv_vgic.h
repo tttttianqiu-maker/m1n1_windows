@@ -616,6 +616,7 @@ void hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, boo
 void hv_vgic3_update_vi(void);
 
 int hv_vgic3_do_iar1(void);
+u32 hv_vgic3_hppir1(void);
 
 void hv_vgic3_do_eoir1(u64 reg);
 
