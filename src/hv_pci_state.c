@@ -43,3 +43,23 @@ bool hv_pci_state_get(struct hv_pci_state *out)
     *out = observed;
     return true;
 }
+
+bool hv_pci_bar64_programmed(uint32_t lo, uint32_t hi, uint64_t size, uint64_t *addr)
+{
+    /*
+     * PCI Local Bus 3.0 6.2.5.1: sizing writes all-ones; the device ignores the address bits
+     * below its size, but the written value keeps them set. A real address has them clear,
+     * so a low dword with any bit in [size-1:4] set is a sizing write (or junk), whatever its
+     * upper bits. (The old test, "upper low-dword bits all set", also refused the legal
+     * address 0x...FF000000 for a 16 MiB BAR.)
+     */
+    uint64_t base = ((uint64_t)hi << 32) | (lo & ~(uint32_t)0xf);
+
+    if (!size || (size & (size - 1)) || size < 0x10 || hi == 0xffffffffu)
+        return false;
+    if (base & (size - 1) || !base)
+        return false;
+    if (addr)
+        *addr = base;
+    return true;
+}

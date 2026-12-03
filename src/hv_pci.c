@@ -50,6 +50,7 @@ static u32 cfg_bar0_lo; // stores guest-written value (address bits only)
 static u32 cfg_bar0_hi;
 static u8 cfg_intr_line = 0xff;
 static bool bar_mapped;
+static u64 bar_mapped_addr;
 
 // Assembled current BAR0 address (0 until both dwords hold a real, non-sizing value).
 static u64 bar0_addr(void)
@@ -62,21 +63,23 @@ static u64 bar0_addr(void)
 // MMIO window and Memory-Space-Enable set. Idempotent.
 static void bar_reeval(void)
 {
-    u64 addr = bar0_addr();
-    // Never arm on the all-ones BAR-sizing pattern. The enumerator writes 0xFFFFFFFF to BOTH
-    // dwords of a 64-bit BAR during sizing; checking only the low dword (old addr != 0xFF000000)
-    // let bar0_addr()==0xFFFFFFFFFF000000 through and would map the trap at a bogus address.
-    bool sizing = (cfg_bar0_hi == 0xFFFFFFFF) || ((cfg_bar0_lo & BAR0_ADDR_MASK) == BAR0_ADDR_MASK);
-    bool want =
-        (cfg_command & CMD_MEM_SPACE) && addr != 0 && !sizing && (addr & (BAR0_SIZE - 1)) == 0;
+    // Never arm on the all-ones BAR-sizing pattern (either dword; see
+    // hv_pci_bar64_programmed()). A BAR moved while decode stays on is re-armed at the new
+    // address: the trap used to stay at the old one, so the guest's next register access hit
+    // an unmapped IPA.
+    u64 addr = 0;
+    bool want = (cfg_command & CMD_MEM_SPACE) &&
+                hv_pci_bar64_programmed(cfg_bar0_lo, cfg_bar0_hi, BAR0_SIZE, &addr);
 
-    if (want && !bar_mapped) {
+    if (want && (!bar_mapped || addr != bar_mapped_addr)) {
         printf("HV: PCI BAR0 programmed at 0x%lx, arming NVMe MMIO trap\n", addr);
-        hv_nvme_map_bar(addr);
+        hv_nvme_map_bar(addr); // unmaps a previous base itself
         bar_mapped = true;
+        bar_mapped_addr = addr;
     } else if (!want && bar_mapped) {
         hv_nvme_unmap_bar();
         bar_mapped = false;
+        bar_mapped_addr = 0;
     }
 
     hv_pci_state_record_config(cfg_command, bar0_addr(), bar_mapped);
@@ -204,6 +207,7 @@ bool hv_pci_init(u64 ecam, u64 bar_window, int irq)
     cfg_command = 0;
     cfg_bar0_lo = cfg_bar0_hi = 0;
     bar_mapped = false;
+    bar_mapped_addr = 0;
     hv_pci_state_reset(ecam, bar_window, (u32)irq);
 
     // m1n1 retains ownership of the native Apple ANS controller. Initialize it before the
