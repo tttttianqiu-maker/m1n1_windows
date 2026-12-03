@@ -114,6 +114,12 @@ struct vnvme_backend_ops {
     bool (*flush)(void *opaque);
     void (*publish)(void *opaque);
     void (*irq)(void *opaque, bool asserted);
+    /*
+     * Optional: a CQE was posted while the line was already asserted. The guest may have
+     * scanned that CQ before the entry landed, so the pending notification must be
+     * delivered again (see vnvme_intx_delivery_rearm()).
+     */
+    void (*irq_rearm)(void *opaque);
     void (*trace)(void *opaque, const struct vnvme_trace_event *event);
 };
 
@@ -167,6 +173,7 @@ struct vnvme_ctrl {
     struct vnvme_queue queues[VNVME_MAX_QUEUES];
     struct vnvme_stats stats;
     bool irq_asserted;
+    bool write_cache_enabled; /* Volatile Write Cache feature (FID 06h) WCE, host-set */
     u8 bounce[VNVME_MAX_BLOCKS * VNVME_LBA_SIZE] ALIGNED(VNVME_PAGE_SIZE);
 };
 
@@ -177,14 +184,17 @@ void vnvme_init(struct vnvme_ctrl *ctrl, u64 namespace_blocks, const struct vnvm
                 void *opaque);
 bool vnvme_set_admin_queue(struct vnvme_ctrl *ctrl, u64 sq_addr, u64 cq_addr, u16 sq_size,
                            u16 cq_size);
-bool vnvme_sq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_tail);
-bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_head);
+bool vnvme_sq_doorbell(struct vnvme_ctrl *ctrl, u32 qid, u32 new_tail);
+bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u32 qid, u32 new_head);
+/* CC.SHN: commit the backend's volatile write cache before CSTS.SHST reports complete. */
+bool vnvme_shutdown(struct vnvme_ctrl *ctrl);
 bool vnvme_intx_can_inject(bool asserted, u32 intms, bool injected, bool gic_enabled, int free_lr);
 bool vnvme_intx_delivery_can_inject(const struct vnvme_intx_delivery *delivery, bool asserted,
                                     u32 intms, bool gic_enabled, int free_lr);
 void vnvme_intx_delivery_update_line(struct vnvme_intx_delivery *delivery, bool asserted);
 void vnvme_intx_delivery_mark_injected(struct vnvme_intx_delivery *delivery);
 void vnvme_intx_delivery_eoi(struct vnvme_intx_delivery *delivery);
+void vnvme_intx_delivery_rearm(struct vnvme_intx_delivery *delivery);
 bool vnvme_intx_delivery_should_kick_owner(struct vnvme_intx_delivery *delivery, bool asserted,
                                            u32 intms, int current_cpu, int owner_cpu);
 void vnvme_intx_delivery_owner_polled(struct vnvme_intx_delivery *delivery);

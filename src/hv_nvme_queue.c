@@ -81,6 +81,22 @@ void vnvme_intx_delivery_eoi(struct vnvme_intx_delivery *delivery)
         delivery->outstanding = false;
 }
 
+/*
+ * A new CQE arrived while the line was already asserted (another CQ still held an
+ * unacknowledged entry). The current generation was notified before this entry existed, so
+ * the guest's handler may already have scanned past its CQ: without a new notification the
+ * entry, and everything queued behind it, waits for stornvme's timeout and controller reset.
+ * Open a new generation; it is injected once the previous LR is EOIed, like a level line
+ * that is still high at EOI (NVMe over PCIe Transport 1.0a 3.5: pin mode is level-sensitive).
+ */
+void vnvme_intx_delivery_rearm(struct vnvme_intx_delivery *delivery)
+{
+    if (delivery) {
+        delivery->assertion_notified = false;
+        delivery->owner_kick_pending = false;
+    }
+}
+
 bool vnvme_intx_delivery_should_kick_owner(struct vnvme_intx_delivery *delivery, bool asserted,
                                            u32 intms, int current_cpu, int owner_cpu)
 {
@@ -172,20 +188,48 @@ static u8 *prp_pointer(const struct vnvme_command *cmd, size_t total, size_t off
         return hv_guest_ram_ptr(cmd->prp2 + offset, *available);
     }
 
-    if (cmd->prp2 & (VNVME_PAGE_SIZE - 1))
-        return NULL;
-    u64 *list = hv_guest_ram_ptr(cmd->prp2, VNVME_PAGE_SIZE);
-    if (!list)
-        return NULL;
+    /*
+     * PRP2 is a PRP List pointer (NVMe 1.4 4.3, Figure 87): qword aligned, and it may start
+     * at an offset in its page (Linux takes lists of up to 32 entries from a 256-byte pool).
+     * A list ends at its page boundary; when more entries are needed than fit there, the
+     * last entry of the page points to the next list. Every entry is read once, through
+     * hv_guest_ram_ptr(), so a list near a page end or a chain into MMIO cannot fault at EL2.
+     */
+    size_t needed = (remaining + VNVME_PAGE_SIZE - 1) / VNVME_PAGE_SIZE;
     size_t page = offset / VNVME_PAGE_SIZE;
     size_t in_page = offset & (VNVME_PAGE_SIZE - 1);
-    if (page >= VNVME_PAGE_SIZE / sizeof(*list) || !list[page] ||
-        (list[page] & (VNVME_PAGE_SIZE - 1)))
+    size_t consumed = 0;
+    u64 list = cmd->prp2;
+    u64 entry;
+    for (;;) {
+        if (list & (sizeof(u64) - 1))
+            return NULL;
+        size_t slots = (VNVME_PAGE_SIZE - (list & (VNVME_PAGE_SIZE - 1))) / sizeof(u64);
+        bool chained = needed - consumed > slots;
+        size_t data_slots = chained ? slots - 1 : slots;
+        if (page < consumed + data_slots) {
+            const u64 *slot =
+                hv_guest_ram_ptr(list + (page - consumed) * sizeof(u64), sizeof(u64));
+            if (!slot)
+                return NULL;
+            entry = *(const volatile u64 *)slot;
+            break;
+        }
+        /* A list page holding only the chain pointer makes no progress (and could loop). */
+        if (!chained || !data_slots)
+            return NULL;
+        const u64 *next = hv_guest_ram_ptr(list + (slots - 1) * sizeof(u64), sizeof(u64));
+        if (!next)
+            return NULL;
+        list = *(const volatile u64 *)next;
+        consumed += data_slots;
+    }
+    if (!entry || (entry & (VNVME_PAGE_SIZE - 1)))
         return NULL;
     *available = VNVME_PAGE_SIZE - in_page;
     if (*available > total - first - offset)
         *available = total - first - offset;
-    return hv_guest_ram_ptr(list[page] + in_page, *available);
+    return hv_guest_ram_ptr(entry + in_page, *available);
 }
 
 static bool prp_copy(const struct vnvme_command *cmd, size_t total, size_t offset, void *buffer,
@@ -229,8 +273,13 @@ static void identify_controller(u8 *data)
     data[513] = 0x44;             /* Required/max CQE size = 16 bytes. */
     put_le32(data + 516, 1);      /* One namespace. */
     put_le16(data + 520, BIT(2)); /* Dataset Management supported. */
-    data[525] = BIT(0);           /* Flush applies to all namespaces. */
-    data[526] = 0;                /* No volatile write cache. */
+    /*
+     * VWC (byte 525, bit 0): a volatile write cache is present. Apple's ANS caches writes
+     * and makes them durable on Flush, which process_io() passes through. (The old comment
+     * here called this byte FNA and 526 VWC; 526 is AWUN. This bit is unchanged: it is the
+     * one Windows has always seen.)
+     */
+    data[525] = BIT(0);
 }
 
 static void identify_namespace(struct vnvme_ctrl *ctrl, u8 *data)
@@ -320,18 +369,30 @@ static u16 create_sq(struct vnvme_ctrl *ctrl, const struct vnvme_command *cmd)
     q->sq_addr = cmd->prp1;
     q->sq_size = size;
     q->sq_head = 0;
+    q->sq_tail = 0; /* a deleted SQ keeps its old tail: never replay stale slots */
     q->cq_id = cqid;
     q->sq_valid = true;
     return VNVME_SC_SUCCESS;
 }
 
-static u16 feature(const struct vnvme_command *cmd, u32 *result)
+static u16 feature(struct vnvme_ctrl *ctrl, const struct vnvme_command *cmd, u32 *result)
 {
     switch (cmd->cdw10 & 0xff) {
+        case NVME_FID_VOLATILE_WC:
+            /*
+             * NVMe 1.4 5.21.1.6: with VWC present, Get Features returns the current WCE.
+             * It used to read 0 even after a Set Features enabled it (Windows: "Enable
+             * write caching on the device"), so the setting never stuck. The default stays
+             * 0, as before. The ANS cache is on either way; WCE only tells the host to send
+             * Flush/FUA, both of which reach the ANS.
+             */
+            if (cmd->opcode == VNVME_ADMIN_SET_FEATURES)
+                ctrl->write_cache_enabled = cmd->cdw11 & BIT(0);
+            *result = ctrl->write_cache_enabled;
+            return VNVME_SC_SUCCESS;
         case NVME_FID_ARBITRATION:
         case NVME_FID_POWER_MANAGEMENT:
         case NVME_FID_ERROR_RECOVERY:
-        case NVME_FID_VOLATILE_WC:
         case NVME_FID_IRQ_COALESCING:
         case NVME_FID_ASYNC_EVENT:
             *result = 0;
@@ -371,7 +432,7 @@ static u16 process_admin(struct vnvme_ctrl *ctrl, const struct vnvme_command *cm
             return VNVME_SC_SUCCESS;
         case VNVME_ADMIN_SET_FEATURES:
         case VNVME_ADMIN_GET_FEATURES:
-            return feature(cmd, result);
+            return feature(ctrl, cmd, result);
         case VNVME_ADMIN_ABORT:
             *result = 1; /* No matching outstanding command was found. */
             return VNVME_SC_SUCCESS;
@@ -403,12 +464,19 @@ static u16 process_io(struct vnvme_ctrl *ctrl, const struct vnvme_command *cmd)
         return VNVME_SC_INVALID_FIELD;
     size_t total = (size_t)blocks * VNVME_LBA_SIZE;
 
+    /*
+     * FUA (CDW12 bit 30, NVMe 1.4 6.15): the data must be on non-volatile media before the
+     * completion. An ANS write lands in its volatile cache, so a FUA write is a write and a
+     * flush.
+     */
+    bool fua = cmd->opcode == VNVME_IO_WRITE && (cmd->cdw12 & BIT(30));
+
     if (cmd->opcode == VNVME_IO_WRITE && ctrl->ops->write_blocks) {
         if (!prp_copy(cmd, total, 0, ctrl->bounce, total, false))
             return VNVME_SC_DATA_TRANSFER_ERROR;
-        return ctrl->ops->write_blocks(ctrl->opaque, lba, blocks, ctrl->bounce)
-                   ? VNVME_SC_SUCCESS
-                   : VNVME_SC_INTERNAL;
+        if (!ctrl->ops->write_blocks(ctrl->opaque, lba, blocks, ctrl->bounce))
+            return VNVME_SC_INTERNAL;
+        return !fua || ctrl->ops->flush(ctrl->opaque) ? VNVME_SC_SUCCESS : VNVME_SC_INTERNAL;
     }
     if (cmd->opcode == VNVME_IO_READ && ctrl->ops->read_blocks) {
         if (!ctrl->ops->read_blocks(ctrl->opaque, lba, blocks, ctrl->bounce))
@@ -432,6 +500,8 @@ static u16 process_io(struct vnvme_ctrl *ctrl, const struct vnvme_command *cmd)
                 return VNVME_SC_DATA_TRANSFER_ERROR;
         }
     }
+    if (fua && !ctrl->ops->flush(ctrl->opaque))
+        return VNVME_SC_INTERNAL;
     return VNVME_SC_SUCCESS;
 }
 
@@ -441,6 +511,7 @@ static bool post_completion(struct vnvme_ctrl *ctrl, u16 cqid, u16 sqid, u16 sq_
     struct vnvme_queue *cq = &ctrl->queues[cqid];
     if (!cq->cq_valid || !cq->cq_size || cq->cq_pending == cq->cq_size)
         return false;
+    bool was_asserted = ctrl->irq_asserted;
     u16 slot = cq->cq_tail;
     u8 phase = cq->cq_phase;
     u16 next = cq->cq_tail + 1;
@@ -465,6 +536,8 @@ static bool post_completion(struct vnvme_ctrl *ctrl, u16 cqid, u16 sqid, u16 sq_
     if (ctrl->ops->publish)
         ctrl->ops->publish(ctrl->opaque);
     update_irq(ctrl);
+    if (was_asserted && cq->irq_enabled && ctrl->ops->irq_rearm)
+        ctrl->ops->irq_rearm(ctrl->opaque);
     struct vnvme_trace_event event = {
         .type = VNVME_TRACE_COMPLETION,
         .qid = sqid,
@@ -547,7 +620,7 @@ static bool process_until_completion(struct vnvme_ctrl *ctrl, u16 qid)
     return true;
 }
 
-bool vnvme_sq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_tail)
+bool vnvme_sq_doorbell(struct vnvme_ctrl *ctrl, u32 qid, u32 new_tail)
 {
     if (qid >= VNVME_MAX_QUEUES)
         return false;
@@ -559,7 +632,7 @@ bool vnvme_sq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_tail)
     return process_until_completion(ctrl, qid);
 }
 
-bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_head)
+bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u32 qid, u32 new_head)
 {
     if (qid >= VNVME_MAX_QUEUES || !ctrl->queues[qid].cq_valid ||
         new_head >= ctrl->queues[qid].cq_size)
@@ -587,6 +660,20 @@ bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_head)
             return process_until_completion(ctrl, sqid);
     }
     return true;
+}
+
+bool vnvme_shutdown(struct vnvme_ctrl *ctrl)
+{
+    /*
+     * NVMe 1.4 7.6.2: CC.SHN is the host's last word before power is removed, and shutdown
+     * processing is where a device commits its volatile write cache (Linux apple.c and
+     * m1n1's own nvme_shutdown() send the ANS CC.SHN for that). With WCE reading 0 the host
+     * sees a write-through disk and need not send Flush, and m1n1's PSCI SYSTEM_OFF/RESET
+     * reboots without shutting the ANS down, so this may be the only flush before power-off.
+     */
+    if (!ctrl || !ctrl->ops || !ctrl->ops->flush)
+        return false;
+    return ctrl->ops->flush(ctrl->opaque);
 }
 
 void vnvme_get_snapshot(const struct vnvme_ctrl *ctrl, struct vnvme_snapshot *out)
