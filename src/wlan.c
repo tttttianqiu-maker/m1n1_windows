@@ -418,6 +418,15 @@ int wlan_connect(void)
     return brcm_conn_connect(CONNECT_BUDGET_MS);
 }
 
+int wlan_connect_start(void)
+{
+    if (!wifi_up) {
+        printf("wlan: Wi-Fi not up, not joining\n");
+        return -1;
+    }
+    return brcm_conn_start();
+}
+
 int wlan_join(const struct wlan_net *net)
 {
     if (!wifi_up) {

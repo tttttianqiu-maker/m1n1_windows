@@ -31,8 +31,9 @@ static size_t align4(size_t value)
     return (value + 3) & ~(size_t)3;
 }
 
-bool hv_cpio_find_suffix(const void *archive, size_t size, const char *suffix,
-                         const void **data, size_t *data_size)
+/* whole: the name must be exactly suffix or end with "/" + suffix. */
+static bool cpio_find(const void *archive, size_t size, const char *suffix, bool whole,
+                      const void **data, size_t *data_size)
 {
     const uint8_t *base = archive;
     size_t suffix_len, off = 0;
@@ -65,7 +66,8 @@ bool hv_cpio_find_suffix(const void *archive, size_t size, const char *suffix,
         if (name_len == 10 && memcmp(name, "TRAILER!!!", 10) == 0)
             return false;
         if (name_len >= suffix_len &&
-            memcmp(name + name_len - suffix_len, suffix, suffix_len) == 0) {
+            memcmp(name + name_len - suffix_len, suffix, suffix_len) == 0 &&
+            (!whole || name_len == suffix_len || name[name_len - suffix_len - 1] == '/')) {
             *data = base + body;
             *data_size = filesize;
             return true;
@@ -73,6 +75,18 @@ bool hv_cpio_find_suffix(const void *archive, size_t size, const char *suffix,
         off = align4(end);
     }
     return false;
+}
+
+bool hv_cpio_find_suffix(const void *archive, size_t size, const char *suffix,
+                         const void **data, size_t *data_size)
+{
+    return cpio_find(archive, size, suffix, false, data, data_size);
+}
+
+bool hv_cpio_find_file(const void *archive, size_t size, const char *name, const void **data,
+                       size_t *data_size)
+{
+    return cpio_find(archive, size, name, true, data, data_size);
 }
 
 size_t hv_hidf_check(const void *blob, size_t size)

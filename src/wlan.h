@@ -72,6 +72,9 @@ int wlan_set_networks(const struct wlan_nets *nets);
 /* Scan + join the strongest saved network (WPA3-SAE or WPA2-PSK), blocking for one round
    (stage 4, at most ~2 min); 0 = connected. Reconnects run from wlan_poll either way. */
 int wlan_connect(void);
+/* The same without waiting (standalone boot): the round runs from wlan_poll once the guest
+   runs; 0 = started. */
+int wlan_connect_start(void);
 /* from hv_tick: service the chip while the guest runs */
 void wlan_poll(void);
 const struct wlan_pci *wlan_pci(void);

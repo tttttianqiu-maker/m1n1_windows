@@ -38,6 +38,7 @@ hv_launch_golden_j313_test
 hv_launch_golden_j613_test
 hv_adt_edit_test
 hv_j613_config_test
+wlan_files_test
 hv_nvme_queue_test
 hv_nvme_fast_path_test
 hv_fiq_fast_path_test
@@ -173,6 +174,9 @@ for name in "$@"; do
             ;;
         hv_j613_config_test)
             sources="$sources src/hv_j613_config.c src/hv_cpio.c"
+            ;;
+        wlan_files_test)
+            sources="$sources src/wlan_files.c src/hv_cpio.c src/sha256.c"
             ;;
         hv_nvme_queue_test)
             definitions="-DVNVME_HOST_TEST"

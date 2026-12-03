@@ -22,6 +22,10 @@
  *   battery=on|off     `j613 battery on` (default off)
  *   kbdlight=off|0..8  `j613 kbdlight on N` (default off)
  *   usb_reset=on|off   `j613 usb reset` (default off)
+ *   wifi=off|probe|boot|on  built-in Wi-Fi (`j613 wifi ...`, default off): probe =
+ *                      PCIe + chip only; boot = + firmware from the ESP and the
+ *                      Windows adapter; on = + join a saved network
+ *                      (hv_j613_wifi.c, docs/J613-STANDALONE.md)
  *
  * Unknown keys are counted and ignored (forward compatibility); a bad value
  * or a malformed line makes the whole file invalid, and an invalid file never
@@ -32,6 +36,13 @@
 #define HV_J613_CONFIG_MAX_SIZE 4096u
 #define HV_J613_KBDLIGHT_OFF    UINT32_MAX
 
+enum hv_j613_wifi_mode {
+    HV_J613_WIFI_OFF,
+    HV_J613_WIFI_PROBE,
+    HV_J613_WIFI_BOOT,
+    HV_J613_WIFI_ON,
+};
+
 struct hv_j613_config {
     bool standalone;
     bool mtp;
@@ -41,6 +52,7 @@ struct hv_j613_config {
     bool battery;
     uint32_t kbdlight; /* HV_J613_KBDLIGHT_OFF or 0..8 */
     bool usb_reset;
+    uint32_t wifi; /* enum hv_j613_wifi_mode */
     uint32_t unknown_keys;
     uint32_t error_line; /* 1-based line of the first error, 0 if none */
 };

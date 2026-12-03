@@ -29,7 +29,17 @@ static void test_config(void)
            c.screen_rows == 64 && !c.trackpad && c.unknown_keys == 0);
     assert(parse("kbdlight=on\n", &c) && c.kbdlight == 3);
     assert(parse("kbdlight=off\n", &c) && c.kbdlight == HV_J613_KBDLIGHT_OFF);
-    assert(parse("wifi=on\nclock=on\nstandalone=on\n", &c) && c.standalone && c.unknown_keys == 2);
+    assert(parse("clock=on\nstandalone=on\n", &c) && c.standalone && c.unknown_keys == 1);
+
+    /* wifi=off|probe|boot|on, default off; anything else invalidates the file. */
+    assert(parse("", &c) && c.wifi == HV_J613_WIFI_OFF);
+    assert(parse("wifi=probe\n", &c) && c.wifi == HV_J613_WIFI_PROBE && c.unknown_keys == 0);
+    assert(parse("wifi = boot\n", &c) && c.wifi == HV_J613_WIFI_BOOT);
+    assert(parse("standalone=on\nwifi=on # join\n", &c) && c.wifi == HV_J613_WIFI_ON);
+    assert(parse("wifi=on\nwifi=off\n", &c) && c.wifi == HV_J613_WIFI_OFF);
+    assert(!parse("standalone=on\nwifi=yes\n", &c) && !c.standalone && c.error_line == 2 &&
+           c.wifi == HV_J613_WIFI_OFF);
+    assert(!parse("wifi=\n", &c) && !parse("wifi=ON\n", &c) && !parse("wifi=join\n", &c));
 
     /* Invalid values or lines: whole file invalid, defaults (standalone off). */
     assert(!parse("standalone=on\nkbdlight=9\n", &c) && !c.standalone && c.error_line == 2);

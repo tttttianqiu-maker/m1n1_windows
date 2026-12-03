@@ -146,6 +146,9 @@ void brcm_conn_set_networks(const struct brcm_net *nets, u32 count);
 /* blocking: one scan + join round, at most budget_ms; 0 = connected. Reconnects go on in
    brcm_conn_poll either way. */
 int brcm_conn_connect(u32 budget_ms);
+/* non-blocking: the first scan + join round starts from the next brcm_conn_poll (standalone
+   boot, where Windows should not wait for the join); 0 = started or already connected */
+int brcm_conn_start(void);
 /* from wlan_poll after brcm_poll: link watch, reconnect with backoff, signal sampling */
 void brcm_conn_poll(void);
 struct brcm_quality {
