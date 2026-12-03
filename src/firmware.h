@@ -3,6 +3,7 @@
 #ifndef __FIRMWARE_H__
 #define __FIRMWARE_H__
 
+#include "firmware_version.h"
 #include "types.h"
 
 /* macOS */
@@ -24,16 +25,41 @@ enum fw_version {
     V13_5,
     V13_6_2,
     V14_1_1,
+    V14_2,
+    V14_3,
+    V14_4,
+    V14_5,
+    V14_6,
+    V14_7,
     V15_0B1,
     V15_0,
+    V15_1,
+    V15_2,
+    V15_3,
+    V15_3_1,
+    V15_4,
+    V15_5,
+    V15_6,
+    V26_0,
+    V26_1,
+    V26_2,
+    V26_3,
+    V26_4,
+    V26_5,
+    V26_5_2,
+    V26_6,
+    V26_6_2,
+    V26_7,
+    V26_7_1,
+    V27_0,
+    V27_2,
     NUM_FW_VERSIONS,
 };
 
 #define FW_MIN V_UNKNOWN
 #define FW_MAX V_UNKNOWN
 
-#define OS_VER_COMP    4
-#define IBOOT_VER_COMP 5
+#define OS_VER_COMP 4
 
 struct fw_version_info {
     enum fw_version version;
@@ -49,9 +75,14 @@ extern const struct fw_version_info fw_versions[NUM_FW_VERSIONS];
 
 int firmware_init(void);
 int firmware_set_fdt(void *fdt, int node, const char *prop, const struct fw_version_info *ver);
-bool firmware_iboot_in_range(u32 min[IBOOT_VER_COMP], u32 max[IBOOT_VER_COMP],
-                             u32 this[IBOOT_VER_COMP]);
+/*
+ * Semi-open ranges on the iBoot/mBoot version of the system firmware (sfw) or
+ * the OS (stub) firmware. V_UNKNOWN as a bound means "no bound", so
+ * firmware_os_in_range(V15_0B1, V_UNKNOWN) is also true for a stub newer than
+ * anything in fw_versions[] (os_firmware.version == V_UNKNOWN). Compare on
+ * these rather than on the enum: an unknown version is 0 in the enum.
+ */
 bool firmware_sfw_in_range(enum fw_version lower_bound, enum fw_version upper_bound);
-void firmware_parse_version(const char *s, u32 *out);
+bool firmware_os_in_range(enum fw_version lower_bound, enum fw_version upper_bound);
 
 #endif

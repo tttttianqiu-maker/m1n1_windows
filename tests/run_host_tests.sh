@@ -12,6 +12,7 @@ hv_guest_memory_map_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
+firmware_version_test
 cpufreq_state_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
@@ -115,6 +116,10 @@ for name in "$@"; do
         display_guest_test)
             definitions="-DDISPLAY_GUEST_HOST_TEST"
             sources="$sources src/display_guest.c"
+            ;;
+        firmware_version_test)
+            definitions="-DFIRMWARE_VERSION_HOST_TEST"
+            sources="$sources src/firmware_version.c"
             ;;
         cpufreq_state_test)
             sources="$sources src/cpufreq_state.c"

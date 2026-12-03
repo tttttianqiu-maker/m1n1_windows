@@ -39,8 +39,41 @@ const struct fw_version_info fw_versions[NUM_FW_VERSIONS] = {
     [V13_5]     = {V13_5,     "13.5",       {13, 5, 0},     3, "iBoot-8422.141.2"},
     [V13_6_2]   = {V13_6_2,   "13.6.2",     {13, 6, 2},     3, "iBoot-8422.141.2.700.1"},
     [V14_1_1]   = {V14_1_1,   "14.1.1",     {14, 1, 1},     3, "iBoot-10151.41.12"},
+    /*
+     * 14.2 .. 27.2: iBoot/mBoot strings as listed by upstream AsahiLinux/m1n1
+     * (717054a, 3e354a2: MIT; 27.2 from a5cbbe8, version facts only), which
+     * took them from https://theapplewiki.com/wiki/IBoot_(Bootloader)#macOS
+     */
+    [V14_2]     = {V14_2,     "14.2",       {14, 2, 0},     3, "iBoot-10151.61.4"},
+    [V14_3]     = {V14_3,     "14.3",       {14, 3, 0},     3, "iBoot-10151.81.1"},
+    [V14_4]     = {V14_4,     "14.4",       {14, 4, 0},     3, "iBoot-10151.101.3"},
+    [V14_5]     = {V14_5,     "14.5",       {14, 5, 0},     3, "iBoot-10151.121.1"},
+    [V14_6]     = {V14_6,     "14.6",       {14, 6, 0},     3, "iBoot-10151.140.19"},
+    [V14_7]     = {V14_7,     "14.7",       {14, 7, 0},     3, "iBoot-10151.140.19.700.2"},
+    // Same as 14.7; the Asahi installer's J613/T8122 stub is 14.8.3
+    // {V14_8_3, "14.8.3", {14, 8, 3}, 3, "iBoot-10151.140.19.700.2"},
     [V15_0B1]   = {V15_0B1,   "15.0 beta",  {14, 99, 1},    3, "iBoot-11881.0.80.0.2"},
     [V15_0]     = {V15_0,     "15.0",       {15, 0, 0},     3, "iBoot-11881.1.1"},
+    [V15_1]     = {V15_1,     "15.1",       {15, 1, 0},     3, "iBoot-11881.41.5"},
+    [V15_2]     = {V15_2,     "15.2",       {15, 2, 0},     3, "iBoot-11881.61.3"},
+    [V15_3]     = {V15_3,     "15.3",       {15, 3, 0},     3, "iBoot-11881.81.2"},
+    [V15_3_1]   = {V15_3_1,   "15.3.1",     {15, 3, 1},     3, "iBoot-11881.81.4"},
+    [V15_4]     = {V15_4,     "15.4",       {15, 4, 0},     3, "iBoot-11881.101.1"},
+    [V15_5]     = {V15_5,     "15.5",       {15, 5, 0},     3, "iBoot-11881.121.1"},
+    [V15_6]     = {V15_6,     "15.6",       {15, 6, 0},     3, "iBoot-11881.140.96"},
+    [V26_0]     = {V26_0,     "26.0",       {26, 0, 0},     3, "iBoot-13822.1.2"},
+    [V26_1]     = {V26_1,     "26.1",       {26, 1, 0},     3, "iBoot-13822.41.1"},
+    [V26_2]     = {V26_2,     "26.2",       {26, 2, 0},     3, "iBoot-13822.61.10"},
+    [V26_3]     = {V26_3,     "26.3",       {26, 3, 0},     3, "iBoot-13822.81.10"},
+    [V26_4]     = {V26_4,     "26.4",       {26, 4, 0},     3, "mBoot-18000.101.7"},
+    [V26_5]     = {V26_5,     "26.5",       {26, 5, 0},     3, "mBoot-18000.120.36"},
+    [V26_5_2]   = {V26_5_2,   "26.5.2",     {26, 5, 2},     3, "mBoot-18000.121.3"},
+    [V26_6]     = {V26_6,     "26.6",       {26, 6, 0},     3, "mBoot-18000.161.9"},
+    [V26_6_2]   = {V26_6_2,   "26.6.2",     {26, 6, 2},     3, "mBoot-18000.161.10"},
+    [V26_7]     = {V26_7,     "26.7",       {26, 7, 0},     3, "mBoot-18000.161.10.701.1"},
+    [V26_7_1]   = {V26_7_1,   "26.7.1",     {26, 7, 1},     3, "mBoot-18000.161.10.702.1"},
+    [V27_0]     = {V27_0,     "27.0",       {27, 0, 0},     3, "mBoot-20457.1.29"},
+    [V27_2]     = {V27_2,     "27.2",       {27, 2, 0},     3, "mBoot-20457.41.3"},
 
     // clang-format on
 };
@@ -58,21 +91,6 @@ int firmware_set_fdt(void *fdt, int node, const char *prop, const struct fw_vers
     return 0;
 }
 
-void firmware_parse_version(const char *s, u32 *out)
-{
-    memset(out, 0, sizeof(*out) * IBOOT_VER_COMP);
-
-    for (int i = 0; i < IBOOT_VER_COMP; i++) {
-        while (*s && !(*s >= '0' && *s <= '9'))
-            s++;
-        if (!*s)
-            break;
-        out[i] = atol(s);
-        while (*s >= '0' && *s <= '9')
-            s++;
-    }
-}
-
 static void detect_firmware(struct fw_version_info *info, const char *ver)
 {
     for (size_t i = 0; i < ARRAY_SIZE(fw_versions); i++) {
@@ -86,40 +104,25 @@ static void detect_firmware(struct fw_version_info *info, const char *ver)
     info->iboot = ver;
 }
 
-bool firmware_iboot_in_range(u32 min[IBOOT_VER_COMP], u32 max[IBOOT_VER_COMP],
-                             u32 this[IBOOT_VER_COMP])
+static const char *fw_bound(enum fw_version v)
 {
-    int i;
-    for (i = 0; i < IBOOT_VER_COMP; i++)
-        if (this[i] != min[i])
-            break;
-
-    if (this[i] < min[i])
-        return false;
-
-    for (i = 0; i < IBOOT_VER_COMP; i++)
-        if (this[i] != max[i])
-            break;
-
-    return this[i] < max[i];
+    if (v > V_UNKNOWN && v < NUM_FW_VERSIONS)
+        return fw_versions[v].iboot;
+    return NULL; /* no bound */
 }
 
 // Note: semi-open range
 bool firmware_sfw_in_range(enum fw_version lower_bound, enum fw_version upper_bound)
 {
-    u32 min[IBOOT_VER_COMP] = {0};
-    u32 max[IBOOT_VER_COMP] = {UINT32_MAX};
-    u32 this[IBOOT_VER_COMP] = {0};
+    return firmware_version_str_in_range(system_firmware.iboot, fw_bound(lower_bound),
+                                         fw_bound(upper_bound));
+}
 
-    if (lower_bound > V_UNKNOWN && lower_bound < NUM_FW_VERSIONS)
-        firmware_parse_version(fw_versions[lower_bound].iboot, min);
-
-    if (upper_bound > V_UNKNOWN && upper_bound < NUM_FW_VERSIONS)
-        firmware_parse_version(fw_versions[upper_bound].iboot, max);
-
-    firmware_parse_version(system_firmware.iboot, this);
-
-    return firmware_iboot_in_range(min, max, this);
+// Note: semi-open range
+bool firmware_os_in_range(enum fw_version lower_bound, enum fw_version upper_bound)
+{
+    return firmware_version_str_in_range(os_firmware.iboot, fw_bound(lower_bound),
+                                         fw_bound(upper_bound));
 }
 
 int firmware_init(void)
