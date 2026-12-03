@@ -35,6 +35,10 @@ static unsigned trace_count;
 static unsigned read_commands;
 static unsigned write_commands;
 static unsigned last_transfer_blocks;
+static unsigned flushes;
+static unsigned irq_rearms;
+/* the INTx delivery state the way hv_nvme.c drives it from the backend callbacks */
+static struct vnvme_intx_delivery sim_delivery;
 
 static bool backend_read(void *opaque, uint64_t lba, void *buffer)
 {
@@ -79,12 +83,21 @@ static bool backend_write_blocks(void *opaque, uint64_t lba, uint32_t blocks, co
 static bool backend_flush(void *opaque)
 {
     (void)opaque;
+    flushes++;
     return true;
+}
+
+static void backend_irq_rearm(void *opaque)
+{
+    (void)opaque;
+    irq_rearms++;
+    vnvme_intx_delivery_rearm(&sim_delivery);
 }
 
 static void backend_irq(void *opaque, bool asserted)
 {
     (void)opaque;
+    vnvme_intx_delivery_update_line(&sim_delivery, asserted);
     if (asserted) {
         assert(cqe_published);
         irq_asserts++;
@@ -123,6 +136,28 @@ static uint16_t cqe_status(const uint8_t *cq, unsigned slot)
     return cqe->status;
 }
 
+/* Admin queue of 4 plus I/O CQ 1 / SQ 1 of 4 entries, all admin CQEs acknowledged. */
+static void setup_io_queues(struct vnvme_ctrl *ctrl, const struct vnvme_backend_ops *ops,
+                            uint8_t *asq, uint8_t *acq, uint8_t *isq, uint8_t *icq)
+{
+    vnvme_init(ctrl, BLOCKS, ops, NULL);
+    assert(vnvme_set_admin_queue(ctrl, (uint64_t)asq, (uint64_t)acq, 4, 4));
+    struct vnvme_command *cmd = put_cmd(asq, 0, VNVME_ADMIN_CREATE_CQ, 0x901);
+    cmd->prp1 = (uint64_t)icq;
+    cmd->cdw10 = 1 | ((4 - 1) << 16);
+    cmd->cdw11 = 3;
+    assert(vnvme_sq_doorbell(ctrl, 0, 1));
+    assert((cqe_status(acq, 0) >> 1) == VNVME_SC_SUCCESS);
+    assert(vnvme_cq_doorbell(ctrl, 0, 1));
+    cmd = put_cmd(asq, 1, VNVME_ADMIN_CREATE_SQ, 0x902);
+    cmd->prp1 = (uint64_t)isq;
+    cmd->cdw10 = 1 | ((4 - 1) << 16);
+    cmd->cdw11 = 1 | (1 << 16);
+    assert(vnvme_sq_doorbell(ctrl, 0, 2));
+    assert((cqe_status(acq, 1) >> 1) == VNVME_SC_SUCCESS);
+    assert(vnvme_cq_doorbell(ctrl, 0, 2));
+}
+
 static struct vnvme_snapshot snapshot(const struct vnvme_ctrl *ctrl)
 {
     struct vnvme_snapshot value;
@@ -155,6 +190,7 @@ int main(void)
         .flush = backend_flush,
         .publish = backend_publish,
         .irq = backend_irq,
+        .irq_rearm = backend_irq_rearm,
         .trace = backend_trace,
     };
     struct vnvme_ctrl ctrl;
@@ -365,6 +401,157 @@ int main(void)
     cmd->nsid = 1;
     assert(vnvme_sq_doorbell(&ctrl, 1, 1));
     assert((cqe_status(io_cq, 0) & 1) == 0); /* Phase toggles after CQ wrap. */
+
+    {
+        struct vnvme_backend_ops quiet = ops;
+        quiet.trace = NULL;
+        static uint8_t big[33 * VNVME_PAGE_SIZE] __attribute__((aligned(VNVME_PAGE_SIZE)));
+        static uint64_t list1[VNVME_PAGE_SIZE / 8] __attribute__((aligned(VNVME_PAGE_SIZE)));
+        static uint64_t list2[VNVME_PAGE_SIZE / 8] __attribute__((aligned(VNVME_PAGE_SIZE)));
+
+        /*
+         * Lost INTx with two completion queues. An I/O CQE holds the line high and has been
+         * notified; an admin command then completes. The line does not move, so the old
+         * model never notified that CQE (nor any later I/O CQE while it stayed unread):
+         * after the guest's EOI nothing was injectable and I/O sat until stornvme's
+         * timeout reset the controller. A CQE posted onto a high line opens a new
+         * notification generation, injected after the EOI of the current one.
+         */
+        irq_asserts = irq_deasserts = irq_rearms = 0;
+        cqe_published = false;
+        sim_delivery = (struct vnvme_intx_delivery){0};
+        setup_io_queues(&ctrl, &quiet, admin_sq, admin_cq, io_sq, io_cq);
+        irq_asserts = irq_deasserts = 0;
+        cmd = put_cmd(io_sq, 0, VNVME_IO_FLUSH, 0x701);
+        cmd->nsid = 1;
+        assert(vnvme_sq_doorbell(&ctrl, 1, 1));
+        assert(ctrl.irq_asserted && irq_asserts == 1);
+        assert(vnvme_intx_delivery_can_inject(&sim_delivery, true, 0, true, 0));
+        vnvme_intx_delivery_mark_injected(&sim_delivery); /* guest ISR scans CQ0: empty */
+        cmd = put_cmd(admin_sq, 2, VNVME_ADMIN_GET_FEATURES, 0x702);
+        cmd->cdw10 = 0x07;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 3));
+        assert(irq_asserts == 1 && irq_rearms == 1);
+        assert(!vnvme_intx_delivery_can_inject(&sim_delivery, true, 0, true, 0)); /* LR busy */
+        vnvme_intx_delivery_eoi(&sim_delivery);
+        assert(vnvme_intx_delivery_can_inject(&sim_delivery, true, 0, true, 0));
+        /* the guest acknowledges only the I/O CQE it saw: the admin CQE keeps the line up */
+        assert(vnvme_cq_doorbell(&ctrl, 1, 1));
+        assert(ctrl.irq_asserted && irq_deasserts == 0);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 3));
+        assert(!ctrl.irq_asserted && irq_deasserts == 1);
+        /* a CQE onto a low line is the ordinary assertion, not a rearm */
+        cmd = put_cmd(io_sq, 1, VNVME_IO_FLUSH, 0x703);
+        cmd->nsid = 1;
+        assert(vnvme_sq_doorbell(&ctrl, 1, 2));
+        assert(irq_asserts == 2 && irq_rearms == 1);
+        assert(vnvme_cq_doorbell(&ctrl, 1, 2));
+
+        /*
+         * PRP list pointers may carry an offset (NVMe 1.4 4.3; Linux uses a 256-byte pool),
+         * and a list that reaches its page end chains through its last entry. 32 blocks
+         * from an unaligned PRP1 need 32 more entries; a list at page offset 0xf08 has 31
+         * slots, so it holds 30 entries + the chain pointer and list2 the last two.
+         */
+        setup_io_queues(&ctrl, &quiet, admin_sq, admin_cq, io_sq, io_cq);
+        for (unsigned i = 0; i < sizeof(big); i++)
+            big[i] = (uint8_t)(i * 7u + 1u);
+        memset(list1, 0, sizeof(list1));
+        memset(list2, 0, sizeof(list2));
+        const unsigned first = 0xf08 / 8;
+        for (unsigned i = 0; i < 30; i++)
+            list1[first + i] = (uint64_t)(big + (i + 1) * VNVME_PAGE_SIZE);
+        list1[511] = (uint64_t)list2;
+        list2[0] = (uint64_t)(big + 31 * VNVME_PAGE_SIZE);
+        list2[1] = (uint64_t)(big + 32 * VNVME_PAGE_SIZE);
+        flushes = 0;
+        cmd = put_cmd(io_sq, 0, VNVME_IO_WRITE, 0x711);
+        cmd->nsid = 1;
+        cmd->prp1 = (uint64_t)(big + 128);
+        cmd->prp2 = (uint64_t)list1 + 0xf08;
+        cmd->cdw12 = (32 - 1) | (1u << 30); /* 32 blocks, FUA */
+        assert(vnvme_sq_doorbell(&ctrl, 1, 1));
+        assert((cqe_status(io_cq, 0) >> 1) == VNVME_SC_SUCCESS);
+        assert(memcmp(disk[0], big + 128, 32 * VNVME_LBA_SIZE) == 0);
+        /* FUA (NVMe 1.4 6.15): durable before the completion = write + flush */
+        assert(flushes == 1);
+        assert(vnvme_cq_doorbell(&ctrl, 1, 1));
+
+        /* a list page with room for nothing but a (self-)chain pointer: refused, no loop */
+        list1[511] = (uint64_t)list1 + 0xff8;
+        cmd = put_cmd(io_sq, 1, VNVME_IO_READ, 0x712);
+        cmd->nsid = 1;
+        cmd->prp1 = (uint64_t)(big + 128);
+        cmd->prp2 = (uint64_t)list1 + 0xff8;
+        cmd->cdw12 = 32 - 1;
+        assert(vnvme_sq_doorbell(&ctrl, 1, 2));
+        assert((cqe_status(io_cq, 1) >> 1) == VNVME_SC_DATA_TRANSFER_ERROR);
+        assert(vnvme_cq_doorbell(&ctrl, 1, 2));
+        /* a list pointer that is not qword aligned is refused */
+        cmd = put_cmd(io_sq, 2, VNVME_IO_READ, 0x713);
+        cmd->nsid = 1;
+        cmd->prp1 = (uint64_t)big;
+        cmd->prp2 = (uint64_t)list1 + 0xf04;
+        cmd->cdw12 = 3 - 1;
+        assert(vnvme_sq_doorbell(&ctrl, 1, 3));
+        assert((cqe_status(io_cq, 2) >> 1) == VNVME_SC_DATA_TRANSFER_ERROR);
+        assert(vnvme_cq_doorbell(&ctrl, 1, 3));
+
+        /* Volatile Write Cache (FID 06h): Get Features returns the WCE that Set stored */
+        cmd = put_cmd(admin_sq, 2, VNVME_ADMIN_GET_FEATURES, 0x721);
+        cmd->cdw10 = 0x06;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 3));
+        assert(((const struct vnvme_completion *)admin_cq)[2].result == 0);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 3));
+        cmd = put_cmd(admin_sq, 3, VNVME_ADMIN_SET_FEATURES, 0x722);
+        cmd->cdw10 = 0x06;
+        cmd->cdw11 = 1;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 0));
+        assert((cqe_status(admin_cq, 3) >> 1) == VNVME_SC_SUCCESS);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 0));
+        cmd = put_cmd(admin_sq, 0, VNVME_ADMIN_GET_FEATURES, 0x723);
+        cmd->cdw10 = 0x06;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 1));
+        assert(((const struct vnvme_completion *)admin_cq)[0].result == 1);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 1));
+
+        /*
+         * Delete SQ 1 with its tail at 3, create it again: the new SQ must start empty, or
+         * a CQ1 head write replays slots 0..2 of the new ring (stale or zeroed commands).
+         */
+        cmd = put_cmd(admin_sq, 1, VNVME_ADMIN_DELETE_SQ, 0x731);
+        cmd->cdw10 = 1;
+        assert(vnvme_sq_doorbell(&ctrl, 0, 2));
+        assert((cqe_status(admin_cq, 1) >> 1) == VNVME_SC_SUCCESS);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 2));
+        cmd = put_cmd(admin_sq, 2, VNVME_ADMIN_CREATE_SQ, 0x732);
+        cmd->prp1 = (uint64_t)io_sq;
+        cmd->cdw10 = 1 | ((4 - 1) << 16);
+        cmd->cdw11 = 1 | (1 << 16);
+        assert(vnvme_sq_doorbell(&ctrl, 0, 3));
+        assert((cqe_status(admin_cq, 2) >> 1) == VNVME_SC_SUCCESS);
+        assert(vnvme_cq_doorbell(&ctrl, 0, 3));
+        state = snapshot(&ctrl);
+        assert(state.queues[1].sq_head == 0 && state.queues[1].sq_tail == 0);
+        uint64_t commands = state.stats.commands;
+        assert(vnvme_cq_doorbell(&ctrl, 1, 3)); /* same head again: nothing consumed */
+        assert(snapshot(&ctrl).stats.commands == commands);
+
+        /*
+         * Doorbells are 4-byte registers from BAR0+0x1000 for 4M indexes; queue ids above
+         * 0xffff must not wrap onto queue 0 (nor tails onto small values).
+         */
+        put_cmd(admin_sq, 3, 0xff, 0x741);
+        assert(!vnvme_sq_doorbell(&ctrl, 0x10000, 0));
+        assert(!vnvme_cq_doorbell(&ctrl, 0x10000, 3));
+        assert(!vnvme_sq_doorbell(&ctrl, 0, 0x10000));
+        assert(snapshot(&ctrl).stats.commands == commands);
+
+        /* CC.SHN: the backend's volatile write cache is committed before SHST reports done */
+        flushes = 0;
+        assert(vnvme_shutdown(&ctrl));
+        assert(flushes == 1);
+    }
 
     /* A valid tail write with an untranslatable SQE is seen but cannot consume a command. */
     vnvme_init(&ctrl, BLOCKS, &ops, NULL);

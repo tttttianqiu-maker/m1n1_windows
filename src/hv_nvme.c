@@ -32,7 +32,6 @@
 #define CC_SHN        GENMASK(15, 14)
 #define CC_IOSQES     GENMASK(19, 16)
 #define CC_IOCQES     GENMASK(23, 20)
-#define CC_SHN_NORMAL FIELD_PREP(CC_SHN, 1)
 
 #define CSTS_RDY           BIT(0)
 #define CSTS_CFS           BIT(1)
@@ -248,6 +247,14 @@ static void backend_irq(void *opaque, bool asserted)
     try_raise_intx();
 }
 
+static void backend_irq_rearm(void *opaque)
+{
+    UNUSED(opaque);
+    /* A CQE landed while the line was already high: the guest needs a new notification. */
+    vnvme_intx_delivery_rearm(&irq_delivery);
+    try_raise_intx();
+}
+
 static void backend_trace(void *opaque, const struct vnvme_trace_event *event)
 {
     UNUSED(opaque);
@@ -275,6 +282,7 @@ static const struct vnvme_backend_ops backend_ops = {
     .flush = backend_flush,
     .publish = backend_publish,
     .irq = backend_irq,
+    .irq_rearm = backend_irq_rearm,
     .trace = backend_trace,
 };
 
@@ -346,10 +354,19 @@ static void cc_write(u32 value)
         regs.csts = 0;
     }
 
-    if ((value & CC_SHN) == CC_SHN_NORMAL)
+    /*
+     * NVMe 1.4 3.1.5/3.1.6: CC.SHN 01b (normal) and 10b (abrupt) both end with CSTS.SHST =
+     * 10b; abrupt used to leave SHST at 00b, so a host waiting for it timed out. Before
+     * reporting complete, commit the ANS's volatile write cache: Windows powers off or
+     * reboots right after SHST reads complete, and nothing else flushes the ANS then.
+     */
+    if (value & CC_SHN) {
+        if (!(old & CC_SHN) && backend_ready && !vnvme_shutdown(&queue_ctrl))
+            printf("HV: NVMe shutdown: backend flush failed\n");
         regs.csts = (regs.csts & ~CSTS_SHST) | CSTS_SHST_COMPLETE;
-    else if (!(value & CC_SHN))
+    } else {
         regs.csts &= ~CSTS_SHST;
+    }
 }
 
 static u64 register_value(u32 off)
@@ -447,7 +464,8 @@ static bool doorbell_write(u32 index, u32 value)
 {
     if (!(regs.csts & CSTS_RDY))
         return true;
-    u16 qid = index / 2;
+    /* u32: a doorbell 512 KiB up must not alias queue 0 through a u16 truncation */
+    u32 qid = index / 2;
     if (hv_runtime_diag_verbose_enabled() && nvme_trace_take())
         HV_RUNTIME_VERBOSE_TRACE(
             "HV: NVMe doorbell q=%u %s=%u irq=%d injected=%d masked=0x%x\n", qid,
