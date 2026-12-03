@@ -2,6 +2,7 @@
 
 #include "hv_j613_plan.h"
 #include "hv_assisted_layout.h"
+#include "hv_guest_memory_map.h"
 #include "hv_launch_golden_j613.h"
 
 #include <string.h>
@@ -218,7 +219,7 @@ bool hv_j613_edit_guest_adt(struct hv_adt_edit *ed, const struct hv_j613_adt_pla
         !set_region(ed, "DeviceTree", plan->device_tree, true) ||
         !set_region(ed, "BootArgs", plan->boot_args, true) ||
         (plan->preoslog[1] && !set_region(ed, "preoslog", plan->preoslog, false)) ||
-        !set_region(ed, "Kernel-mach_header", plan->kernel_header, false))
+        !set_region(ed, HV_ADT_PROP_KERNEL_HEADER, plan->kernel_header, false))
         return false;
 
     /* load_raw(): __OS_LOG out of /arm-io children and grandchildren. Node

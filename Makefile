@@ -144,7 +144,7 @@ OBJECTS := \
 	firmware.o \
 	gxf.o gxf_asm.o \
 	heapblock.o \
-	hv.o hv_vm.o hv_exc.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_fb_mirror.o hv_diag.o hv_irq_routes.o hv_apple_input.o hv_sgi_diag.o hv_sgi_pending.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_autonomous_runtime_j613.o hv_adt_edit.o hv_cpio.o hv_j613_config.o hv_j613_plan.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o hv_mtp.o hv_dchid.o hv_battery.o hv_usb_hotplug.o usb_hotplug.o hv_kbdlight.o wlan.o brcm.o brcm_msgbuf.o brcm_fwil.o brcm_conn.o hv_vnet.o hv_guest_ram.o dchid_proto.o \
+	hv.o hv_vm.o hv_exc.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_fb_mirror.o hv_diag.o hv_irq_routes.o hv_apple_input.o hv_sgi_diag.o hv_sgi_pending.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_guest_memory_map.o hv_autonomous_runtime_j613.o hv_adt_edit.o hv_cpio.o hv_j613_config.o hv_j613_plan.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o hv_mtp.o hv_dchid.o hv_battery.o hv_usb_hotplug.o usb_hotplug.o hv_kbdlight.o wlan.o brcm.o brcm_msgbuf.o brcm_fwil.o brcm_conn.o hv_vnet.o hv_guest_ram.o dchid_proto.o \
 	hv_tick_policy.o \
 	hv_autonomous_profile.o hv_assisted_layout.o hv_launch_golden_j313.o hv_launch_golden_j613.o \
 	i2c.o \

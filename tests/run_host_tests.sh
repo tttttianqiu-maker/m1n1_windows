@@ -7,6 +7,8 @@ trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cc=${CC:-cc}
 
 all_tests="
+adt_rust_test
+hv_guest_memory_map_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
@@ -63,6 +65,20 @@ usb_hotplug_test
 usb_guest_reset_seq_test
 "
 
+# rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
+# rustc lists the native libraries its std needs.
+rust_adt_libs=""
+build_rust_adt() {
+    [ -f "$build_dir/libadt_host.a" ] && return 0
+    rustc_out=$(${RUSTC:-rustc} --edition 2021 --crate-type staticlib -C panic=abort \
+        -C opt-level=1 --crate-name adt_host --print native-static-libs \
+        -o "$build_dir/libadt_host.a" tests/adt_rust_host.rs 2>&1) || {
+        printf '%s\n' "$rustc_out" >&2
+        exit 1
+    }
+    rust_adt_libs=$(printf '%s\n' "$rustc_out" | sed -n 's/^note: native-static-libs: //p')
+}
+
 if [ "$#" -eq 0 ]; then
     # shellcheck disable=SC2086
     set -- $all_tests
@@ -71,7 +87,19 @@ fi
 for name in "$@"; do
     definitions=""
     sources="tests/$name.c"
+    link=""
     case "$name" in
+        adt_rust_test)
+            build_rust_adt
+            sources="$sources $build_dir/libadt_host.a"
+            link=$rust_adt_libs
+            ;;
+        hv_guest_memory_map_test)
+            build_rust_adt
+            definitions="-DHV_GUEST_MEMORY_MAP_HOST_TEST"
+            sources="$sources src/hv_guest_memory_map.c $build_dir/libadt_host.a"
+            link=$rust_adt_libs
+            ;;
         chainload_layout_test)
             sources="$sources src/chainload_layout.c"
             ;;
@@ -267,6 +295,6 @@ for name in "$@"; do
     echo "  HOSTCC  $name"
     # The lists above are fixed repository paths, not user-provided shell input.
     # shellcheck disable=SC2086
-    "$cc" -std=c11 -Wall -Wextra -Werror $definitions $sources -o "$build_dir/$name"
+    "$cc" -std=c11 -Wall -Wextra -Werror $definitions $sources -o "$build_dir/$name" $link
     "$build_dir/$name"
 done
