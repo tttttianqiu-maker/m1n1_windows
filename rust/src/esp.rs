@@ -4,13 +4,15 @@
 //! Small files from an EFI System Partition on the internal SSD, for the J613
 //! standalone launch (hv_autonomous_runtime_j613.c): its switches file and the
 //! trackpad firmware, which assisted mode reads from the host's firmware/
-//! folder instead.
+//! folder instead. It also writes one file, the standalone log
+//! (rust_esp_write_log, rules in esp_log.rs).
 //!
 //! Every failure is an error code, never a panic: a panic reboots the machine
 //! (lib.rs panic handler), and a missing or unreadable file must only fall
 //! back to the existing proxy path.
 
 use crate::c_size_t;
+use crate::esp_log;
 use crate::gpt;
 use crate::nvme;
 use alloc::vec::Vec;
@@ -26,6 +28,12 @@ const ERR_NOT_FOUND: c_int = -2;
 const ERR_TOO_BIG: c_int = -3;
 const ERR_IO: c_int = -4;
 const ERR_NO_MEMORY: c_int = -5;
+const ERR_NO_SPACE: c_int = -6;
+const ERR_DIRTY: c_int = -7;
+
+extern "C" {
+    fn nvme_flush(nsid: u32) -> bool;
+}
 
 fn read_from(offset: u64, path: &str, max: usize) -> Result<Vec<u8>, c_int> {
     let storage = nvme::NVMEStorage::new(1, offset);
@@ -122,6 +130,80 @@ pub unsafe extern "C" fn rust_esp_read_file(
             }
             0
         }
+        Err(err) => err,
+    }
+}
+
+/// Start and length (in 4 KiB sectors) of ESP number `esp` (the index among
+/// ESP-type GPT entries).
+fn find_esp(esp: i32) -> Result<(u64, u64), c_int> {
+    let mut pt = gpt::GPT::new(nvme::NVMEStorage::new(1, 0)).map_err(|_| ERR_IO)?;
+    let mut seen: i32 = 0;
+
+    for i in 0..core::cmp::min(pt.count(), 256) {
+        let part = pt.index(i).map_err(|_| ERR_IO)?;
+        if part.get_type_guid() != ESP_TYPE {
+            continue;
+        }
+        if seen == esp {
+            let start = part.get_starting_lba();
+            let end = part.get_ending_lba(); // inclusive
+            if end < start {
+                return Err(ERR_IO);
+            }
+            return Ok((start, end - start + 1));
+        }
+        seen += 1;
+    }
+    Err(ERR_NOT_FOUND)
+}
+
+fn write_log(esp: i32, data: &[u8]) -> Result<(), c_int> {
+    if data.len() > esp_log::LOG_MAX {
+        return Err(ERR_TOO_BIG);
+    }
+    let (start, sectors) = find_esp(esp)?;
+    let storage = nvme::NVMEStorage::new_writable(1, start, sectors);
+    let opts = FsOptions::new().update_accessed_date(false);
+    let fs = FileSystem::new(storage, opts).map_err(|_| ERR_NOT_FOUND)?;
+    esp_log::write_log(fs, data).map_err(|err| match err {
+        esp_log::LogError::TooBig => ERR_TOO_BIG,
+        esp_log::LogError::NotFound => ERR_NOT_FOUND,
+        esp_log::LogError::Dirty => ERR_DIRTY,
+        esp_log::LogError::NoSpace => ERR_NO_SPACE,
+        esp_log::LogError::Io => ERR_IO,
+    })?;
+    // The device may still hold the writes in its cache.
+    if !unsafe { nvme_flush(1) } {
+        return Err(ERR_IO);
+    }
+    Ok(())
+}
+
+/// C: int rust_esp_write_log(int esp, const void *data, size_t size);
+/// Replaces m1n1/j613-standalone.log on ESP number `esp` (an index from
+/// rust_esp_read_file) with `data` (at most 256 KiB; esp_log.rs has the
+/// rules). It writes no other file and never creates the m1n1 directory.
+/// 0 on success, negative otherwise: -1 bad arguments, -2 no such ESP or no
+/// m1n1 directory, -3 too big, -4 I/O, -6 not enough free space, -7 volume
+/// marked dirty. nvme_init() must have succeeded, and the guest must not be
+/// using NVMe (hv_j613_log.c only calls this before hv_start).
+#[no_mangle]
+pub unsafe extern "C" fn rust_esp_write_log(
+    esp: c_int,
+    data: *const c_void,
+    size: c_size_t,
+) -> c_int {
+    if esp < 0 || (data.is_null() && size != 0) {
+        return ERR_ARGS;
+    }
+    let slice: &[u8] = if size == 0 {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(data as *const u8, size) }
+    };
+    match write_log(esp, slice) {
+        Ok(()) => 0,
         Err(err) => err,
     }
 }

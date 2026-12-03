@@ -42,3 +42,8 @@ void *heapblock_alloc_aligned(size_t size, size_t align)
 
     return (void *)block;
 }
+
+void *heapblock_peek(void)
+{
+    return __atomic_load_n(&heap_base, __ATOMIC_RELAXED);
+}

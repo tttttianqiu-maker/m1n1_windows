@@ -64,6 +64,9 @@ void iodev_unlock(iodev_id_t id);
 
 void iodev_console_write(const void *buf, size_t length);
 void iodev_console_kick(void);
+/* Installs (or, with NULL, removes) a function that gets a copy of every
+ * console write; it first receives the console history still buffered. */
+void iodev_console_set_tap(void (*tap)(const void *buf, size_t length));
 void iodev_console_flush(void);
 
 iodev_usage_t iodev_get_usage(iodev_id_t id);

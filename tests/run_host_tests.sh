@@ -38,6 +38,8 @@ hv_launch_golden_j313_test
 hv_launch_golden_j613_test
 hv_adt_edit_test
 hv_j613_config_test
+hv_j613_logring_test
+rust_esp_log_test
 hv_nvme_queue_test
 hv_nvme_fast_path_test
 hv_fiq_fast_path_test
@@ -173,6 +175,21 @@ for name in "$@"; do
             ;;
         hv_j613_config_test)
             sources="$sources src/hv_j613_config.c src/hv_cpio.c"
+            ;;
+        hv_j613_logring_test)
+            sources="$sources src/hv_j613_logring.c"
+            ;;
+        rust_esp_log_test)
+            # rust/src/esp_log.rs on FAT images in memory (cargo, offline:
+            # the same crates the m1n1 build already fetched).
+            if ! command -v cargo >/dev/null 2>&1; then
+                echo "  SKIP    $name (no cargo)"
+                continue
+            fi
+            echo "  CARGO   $name"
+            CARGO_TARGET_DIR="$build_dir/rust_esp_log" cargo test --quiet --offline \
+                --manifest-path "$repo/tests/rust_esp_log/Cargo.toml"
+            continue
             ;;
         hv_nvme_queue_test)
             definitions="-DVNVME_HOST_TEST"

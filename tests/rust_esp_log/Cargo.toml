@@ -1,0 +1,15 @@
+[package]
+name = "esp_log_host_test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Host test of rust/src/esp_log.rs (the J613 standalone log writer) on a FAT
+# image in memory: `cargo test --offline` (tests/run_host_tests.sh runs it).
+[workspace]
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+fatfs = { path = "../../rust/vendor/rust-fatfs", default-features = false, features = ["std", "alloc", "lfn"] }

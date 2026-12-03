@@ -28,6 +28,7 @@
 #include "hv_cpio.h"
 #include "hv_dchid.h"
 #include "hv_j613_config.h"
+#include "hv_j613_log.h"
 #include "hv_j613_plan.h"
 #include "hv_kbdlight.h"
 #include "hv_launch_golden_j613.h"
@@ -73,6 +74,8 @@ struct j613_runtime {
     struct hv_launch_preflight preflight;
     u64 firmware_entry;
     struct hv_j613_config config;
+    bool config_valid; /* the switches file parsed: its log= applies */
+    bool guest_entered;
     int esp;
     void *mt_fw;
     size_t mt_fw_size;
@@ -103,17 +106,18 @@ static bool read_switches(struct j613_runtime *rt)
     }
     bool ok = hv_j613_config_parse(text, size, &rt->config);
     free(text);
+    rt->config_valid = ok;
     if (!ok) {
         J613_LOG("%s line %u is invalid: standalone is off\n", HV_J613_CONFIG_PATH,
                  rt->config.error_line);
         return false;
     }
     J613_LOG("switches from ESP %d: standalone=%u mtp=%u trackpad=%u screen=%u rows=%u "
-             "battery=%u kbdlight=%d usb_reset=%u unknown=%u\n",
+             "battery=%u kbdlight=%d usb_reset=%u log=%s unknown=%u\n",
              rt->esp, rt->config.standalone, rt->config.mtp, rt->config.trackpad,
              rt->config.screen, rt->config.screen_rows, rt->config.battery,
              rt->config.kbdlight == HV_J613_KBDLIGHT_OFF ? -1 : (int)rt->config.kbdlight,
-             rt->config.usb_reset, rt->config.unknown_keys);
+             rt->config.usb_reset, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
     if (!rt->config.standalone) {
         J613_LOG("standalone=off: leaving Windows to the assisted path\n");
         return false;
@@ -173,10 +177,11 @@ static void load_trackpad_firmware(struct j613_runtime *rt)
 static bool heap_below_guest(const char *when)
 {
     u64 top = (u64)heapblock_alloc_aligned(0, 64);
+    u64 limit = hv_j613_log_heap_limit(layout->phys_base);
 
-    if (top > layout->phys_base) {
-        J613_LOG("m1n1 heap top 0x%lx is inside guest RAM 0x%lx (%s)\n", top,
-                 layout->phys_base, when);
+    if (top > limit) {
+        J613_LOG("m1n1 heap top 0x%lx is above 0x%lx (guest RAM 0x%lx, log ring) (%s)\n", top,
+                 limit, layout->phys_base, when);
         return false;
     }
     return true;
@@ -458,6 +463,14 @@ static bool check_checkpoint(struct j613_runtime *rt, enum hv_contract_checkpoin
     return true;
 }
 
+/* m1n1/j613-standalone.log (hv_j613_log.c): only while m1n1 alone drives
+ * NVMe, and only to the ESP whose switches file asked for it. */
+static void save_log(struct j613_runtime *rt, const char *reason)
+{
+    if (rt->config_valid && rt->config.log_esp && rt->esp >= 0 && !rt->guest_entered)
+        hv_j613_log_save(rt->esp, reason);
+}
+
 static bool enter_guest(void *opaque)
 {
     struct j613_runtime *rt = opaque;
@@ -465,6 +478,11 @@ static bool enter_guest(void *opaque)
 
     /* run_uefi.py --no-guest-gxf: T8122 has no SPRR/GXF for the guest. */
     J613_LOG("entering guest entry=0x%lx arg0=0x%lx\n", rt->firmware_entry, regs[0]);
+    /* Last ESP write: from hv_start on, the guest's NVMe and Windows own the
+     * disk. The RAM ring keeps recording for the next boot. */
+    save_log(rt, "right before hv_start");
+    hv_j613_log_seal();
+    rt->guest_entered = true;
     hv_start((void *)rt->firmware_entry, regs);
     return false;
 }
@@ -493,6 +511,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
         return false;
     }
     if (!read_switches(rt)) {
+        save_log(rt, "after VALIDATE (standalone off), before the proxy fallback");
         nvme_shutdown();
         return false;
     }
@@ -534,6 +553,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
     return true;
 
 fail:
+    save_log(rt, "after VALIDATE failed, before the proxy fallback");
     nvme_shutdown();
     return false;
 }
@@ -609,7 +629,17 @@ enum hv_autonomous_result hv_autonomous_prepare_j613(const struct hv_autonomous_
         },
     };
     static struct j613_runtime runtime;
+    enum hv_autonomous_result result;
 
     memset(&runtime, 0, sizeof(runtime));
-    return hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);
+    hv_j613_log_start(layout->phys_base);
+    result = hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);
+    if (result != HV_AUTONOMOUS_RESULT_OK) {
+        /* VALIDATE saved (and shut NVMe down) itself; later stages fail
+         * with NVMe still up and the guest not started. */
+        if (status->stage != HV_AUTONOMOUS_STAGE_VALIDATE)
+            save_log(&runtime, "after a stage failed, before the proxy fallback");
+        hv_j613_log_stop();
+    }
+    return result;
 }

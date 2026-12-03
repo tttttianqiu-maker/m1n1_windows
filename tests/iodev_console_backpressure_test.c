@@ -156,6 +156,54 @@ static void fake_handle_events(void *opaque)
         iodev_console_write("event", 5);
 }
 
+static char tapped[16384];
+static size_t tapped_len;
+static bool tap_saw_lock;
+
+static void test_tap(const void *buf, size_t length)
+{
+    assert(tapped_len + length <= sizeof(tapped));
+    memcpy(tapped + tapped_len, buf, length);
+    tapped_len += length;
+    tap_saw_lock = console_lock.count == 1;
+}
+
+/* hv_j613_log.c's RAM ring: history replay, then every write, nested ones too. */
+static void test_console_tap(struct fake_device *fake)
+{
+    char big[CONSOLE_BUFFER_SIZE + 100];
+
+    fake->print_from_event = false;
+    iodev_console_set_tap(test_tap);
+    /* Replayed: what con_buf still holds ("blocked" first). */
+    assert(tapped_len == con_wp && memcmp(tapped, "blocked", 7) == 0);
+    assert(tap_saw_lock);
+
+    tapped_len = 0;
+    iodev_console_write("abc", 3);
+    iodev_console_write(NULL, 0); /* kick: nothing to copy */
+    assert(tapped_len == 3 && memcmp(tapped, "abc", 3) == 0);
+
+    /* The nested (in_iodev) path also reaches the tap. */
+    fake->print_from_event = true;
+    iodev_handle_events(IODEV_USB0);
+    assert(tapped_len == 8 && memcmp(tapped + 3, "event", 5) == 0);
+    fake->print_from_event = false;
+
+    /* After a wrap of con_buf the replay is the newest CONSOLE_BUFFER_SIZE bytes. */
+    for (size_t i = 0; i < sizeof(big); i++)
+        big[i] = (char)('a' + i % 26);
+    iodev_console_write(big, sizeof(big));
+    iodev_console_set_tap(NULL);
+    iodev_console_write("gone", 4);
+    tapped_len = 0;
+    iodev_console_set_tap(test_tap);
+    assert(tapped_len == CONSOLE_BUFFER_SIZE);
+    assert(memcmp(tapped + CONSOLE_BUFFER_SIZE - 4, "gone", 4) == 0);
+    assert(memcmp(tapped, big + 104, CONSOLE_BUFFER_SIZE - 4) == 0);
+    iodev_console_set_tap(NULL);
+}
+
 int main(void)
 {
     static const struct iodev_ops ops = {
@@ -191,6 +239,8 @@ int main(void)
     assert(fake.event_calls == 1);
     /* Ring consumption must serialize with queue/write on other CPUs. */
     assert(fake.lock_held_during_event);
+
+    test_console_tap(&fake);
 
     puts("iodev_console_backpressure_test: ok");
     return 0;

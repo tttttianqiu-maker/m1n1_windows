@@ -13,6 +13,7 @@ pub mod adt;
 pub mod chainload;
 pub mod dlmalloc;
 pub mod esp;
+pub mod esp_log;
 pub mod gpt;
 pub mod nvme;
 pub mod print;
