@@ -69,6 +69,7 @@ usb_dwc3_bulk_state_test
 usb_hotplug_test
 usb_guest_reset_seq_test
 lid_proto_test
+nvme_tcb_test
 "
 
 # rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
@@ -312,6 +313,9 @@ for name in "$@"; do
         usb_guest_reset_seq_test)
             definitions="-DUSB_GUEST_RESET_SEQ_HOST_TEST"
             sources="$sources src/usb_guest_reset_seq.c"
+            ;;
+        nvme_tcb_test)
+            definitions="-DNVME_TCB_HOST_TEST"
             ;;
         lid_proto_test)
             definitions="-DLID_PROTO_HOST_TEST"

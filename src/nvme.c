@@ -4,6 +4,7 @@
 #include "assert.h"
 #include "malloc.h"
 #include "nvme.h"
+#include "nvme_tcb.h"
 #include "pmgr.h"
 #include "rtkit.h"
 #include "sart.h"
@@ -42,9 +43,6 @@
 
 #define NVME_LINEAR_SQ_CTRL    0x24908
 #define NVME_LINEAR_SQ_CTRL_EN BIT(0)
-
-#define NVME_UNKNOWN_CTRL                0x24008
-#define NVME_UNKNOWN_CTRL_PRP_NULL_CHECK BIT(11)
 
 #define NVME_MAX_PEND_CMDS_CTRL 0x1210
 #define NVME_DB_LINEAR_ASQ      0x2490c
@@ -91,20 +89,6 @@ struct nvme_completion {
     u32 rsvd; // normal NVMe has the sq_head and sq_id here
     u16 tag;
     u16 status;
-};
-
-struct apple_nvmmu_tcb {
-    u8 opcode;
-    u8 dma_flags;
-    u8 slot_id;
-    u8 unk0;
-    u32 len;
-    u64 unk1[2];
-    u64 prp1;
-    u64 prp2;
-    u64 unk2[2];
-    u8 aes_iv[8];
-    u8 _aes_unk[64];
 };
 
 struct nvme_queue {
@@ -222,13 +206,9 @@ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u6
     memcpy(queue_cmd, cmd, sizeof(*cmd));
     queue_cmd->tag = tag;
 
-    memset(tcb, 0, sizeof(*tcb));
-    tcb->opcode = queue_cmd->opcode;
-    tcb->dma_flags = 3; // always allow read+write to the PRP pages
-    tcb->slot_id = tag;
-    tcb->len = queue_cmd->cdw12;
-    tcb->prp1 = queue_cmd->prp1;
-    tcb->prp2 = queue_cmd->prp2;
+    /* opcode 0 and a per-command DMA direction, like macOS (nvme_tcb.h) */
+    nvme_tcb_fill(tcb, queue_cmd->opcode, tag, queue_cmd->cdw12, queue_cmd->prp1,
+                  queue_cmd->prp2);
 
     /* make sure ANS2 can see the command and tcb before triggering it */
     dma_wmb();
@@ -352,7 +332,12 @@ bool nvme_init(void)
 
     /* setup controller and NVMMU for linear submission queue */
     set32(nvme_base + NVME_LINEAR_SQ_CTRL, NVME_LINEAR_SQ_CTRL_EN);
-    clear32(nvme_base + NVME_UNKNOWN_CTRL, NVME_UNKNOWN_CTRL_PRP_NULL_CHECK);
+    /*
+     * No PRP NULL check chicken bit (0x24008 bit 11) any more: with the DMA direction set
+     * per command (nvme_tcb.h) it is not needed, and from the macOS 15 firmware on the
+     * register is gone and any access SErrors (m1n1 upstream 1aead9e7, Linux nvme-apple
+     * 8ce883fd06).
+     */
     write32(nvme_base + NVME_MAX_PEND_CMDS_CTRL,
             ((NVME_QUEUE_SIZE - 1) << 16) | (NVME_QUEUE_SIZE - 1));
     write32(nvme_base + NVMMU_NUM, NVME_QUEUE_SIZE - 1);
