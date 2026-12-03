@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "pmgr.h"
-#include "pmgr_ps_policy.h"
 #include "adt.h"
+#include "pmgr_ps_policy.h"
 #include "string.h"
 #include "types.h"
 #include "utils.h"

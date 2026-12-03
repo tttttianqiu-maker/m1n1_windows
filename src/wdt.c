@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "wdt.h"
-#include "wdt_policy.h"
 #include "adt.h"
 #include "types.h"
 #include "utils.h"
+#include "wdt_policy.h"
 
 #define WDT_COUNT 0x10
 #define WDT_ALARM 0x14
