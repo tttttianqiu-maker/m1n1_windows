@@ -8,6 +8,7 @@
 #include "gxf.h"
 #include "malloc.h"
 #include "mcc.h"
+#include "mmu_secondary_policy.h"
 #include "smp.h"
 #include "string.h"
 #include "utils.h"
@@ -556,6 +557,9 @@ void mmu_init(void)
     printf("MMU: running with MMU and caches enabled!\n");
 }
 
+_Static_assert(MMU_SECONDARY_POLICY_SCTLR_M == SCTLR_M, "SCTLR layout");
+_Static_assert(MMU_SECONDARY_POLICY_SCTLR_C == SCTLR_C, "SCTLR layout");
+
 static void mmu_secondary_setup(void)
 {
     mmu_configure();
@@ -571,6 +575,23 @@ static void mmu_secondary_setup(void)
     u64 sctlr = SCTLR_LSMAOE | SCTLR_nTLSMD | SCTLR_TSCXT | SCTLR_ITD;
     // Configure translation
     sctlr |= SCTLR_I | SCTLR_C | SCTLR_M | SCTLR_SPAN;
+
+    /*
+     * Upstream m1n1 954f80c6 (m1n1 issues #463/#480: a secondary returned from
+     * here with a stale LR from an older frame of its own stack). Until now
+     * this core wrote its stack as Device memory (MMU and caches off); once
+     * SCTLR.{C,M} are set, loads go through the caches. dsb sy completes those
+     * stores first, and the stack range is invalidated so no stale line (e.g.
+     * pulled in by another core's speculation, the stack is Normal memory for
+     * them) is hit. Skipped if this core already runs cached.
+     */
+    sysop("dsb sy");
+    u8 *stack = secondary_stacks[smp_id()];
+    if (mmu_secondary_stack_needs_invalidate(read_sctlr(), stack)) {
+        dc_ivac_range(stack, SECONDARY_STACK_SIZE);
+        sysop("dsb sy");
+    }
+
     write_sctlr(sctlr);
 }
 

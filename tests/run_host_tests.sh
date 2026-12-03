@@ -13,6 +13,7 @@ chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
 cpufreq_state_test
+mmu_secondary_policy_test
 wdt_policy_test
 pmgr_ps_policy_test
 cyc_ovrd_policy_test
@@ -329,6 +330,8 @@ for name in "$@"; do
         pmgr_ps_policy_test)
             ;;
         wdt_policy_test)
+            ;;
+        mmu_secondary_policy_test)
             ;;
         *)
             echo "unknown host test: $name" >&2
