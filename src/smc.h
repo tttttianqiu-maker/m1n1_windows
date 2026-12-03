@@ -10,6 +10,8 @@
 typedef struct smc_dev smc_dev_t;
 
 int smc_write_u32(smc_dev_t *smc, u32 key, u32 value);
+/* Write a key of 1-4 bytes (Linux apple_smc_write_u8 etc.). 0 on success. */
+int smc_write(smc_dev_t *smc, u32 key, const void *buf, u32 size);
 /* Read a key of 1-4 bytes (little-endian, as returned inline by the SMC). 0 on success. */
 int smc_read(smc_dev_t *smc, u32 key, void *buf, u32 size);
 /* Read a key of exactly size bytes (1-255; over 4 from the shared buffer). 0 on success. */
@@ -17,5 +19,20 @@ int smc_read_exact(smc_dev_t *smc, u32 key, void *buf, u32 size);
 
 smc_dev_t *smc_init(void);
 void smc_shutdown(smc_dev_t *smc);
+
+/*
+ * Keep one session booted (J613 lid/power button, hv_lid.c): while it is open,
+ * smc_init() returns it and smc_shutdown() of it does nothing, so the battery, GPIO and
+ * Wi-Fi users share it instead of re-booting the endpoint. One caller context only (the
+ * hypervisor tick / proxy CPU), like every other SMC user.
+ */
+smc_dev_t *smc_keep_open(void);
+void smc_close_kept(void);
+/*
+ * Service the mailbox without waiting and hand out queued SMC notifications (events, the
+ * data word of SMC_MSG_NOTIFICATION, Linux macsmc.c). Returns how many, -1 on an RTKit
+ * error. *drops: notifications lost to a full queue since the last call.
+ */
+int smc_poll(smc_dev_t *smc, u32 *events, int max, u32 *drops);
 
 #endif

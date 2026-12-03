@@ -29,6 +29,9 @@
 
 #define SMC_NUM_IDS 16
 
+/* SMC notifications kept for smc_poll() (hv_lid.c); older ones are dropped when full */
+#define SMC_NOTIFY_RING 16
+
 #define SMC_ENDPOINT 0x20
 
 /* Linux macsmc SMC_TIMEOUT_MS: a stuck SMC must not hang the hypervisor tick */
@@ -43,7 +46,19 @@ struct smc_dev {
 
     bool outstanding[SMC_NUM_IDS];
     u64 ret[SMC_NUM_IDS];
+
+    u32 notify[SMC_NOTIFY_RING];
+    u32 notify_head, notify_count, notify_drops;
 };
+
+/*
+ * The one session kept booted (smc_keep_open, `j613 lid on`): smc_init() hands it out
+ * instead of booting a second RTKit instance on the same mailbox, and smc_shutdown() of it
+ * does nothing. Without it every user boots the SMC endpoint, reads/writes and quiesces it
+ * again (never left booted without a reader, EXP-20261108-045/046).
+ */
+static smc_dev_t *smc_kept;
+static u32 smc_unexpected_notify_logs;
 
 static void smc_handle_msg(smc_dev_t *smc, u64 msg)
 {
@@ -53,7 +68,16 @@ static void smc_handle_msg(smc_dev_t *smc, u64 msg)
         u8 result = FIELD_GET(SMC_RESULT_RESULT, msg);
         u8 id = FIELD_GET(SMC_RESULT_ID, msg);
         if (result == SMC_NOTIFICATION) {
-            printf("SMC: Notification: 0x%08lx\n", FIELD_GET(SMC_RESULT_VALUE, msg));
+            /* Linux macsmc.c: the event is the data word (bits 63:32) */
+            u32 ev = FIELD_GET(SMC_RESULT_VALUE, msg);
+            if (smc != smc_kept && smc_unexpected_notify_logs++ < 8)
+                printf("SMC: Notification: 0x%08x\n", ev);
+            if (smc->notify_count == SMC_NOTIFY_RING) {
+                smc->notify_head = (smc->notify_head + 1) % SMC_NOTIFY_RING;
+                smc->notify_count--;
+                smc->notify_drops++;
+            }
+            smc->notify[(smc->notify_head + smc->notify_count++) % SMC_NOTIFY_RING] = ev;
             return;
         }
         smc->outstanding[id] = false;
@@ -137,6 +161,8 @@ static int smc_cmd(smc_dev_t *smc, u64 message)
 
 void smc_shutdown(smc_dev_t *smc)
 {
+    if (!smc || smc == smc_kept)
+        return;
     rtkit_quiesce(smc->rtkit);
     rtkit_free(smc->rtkit);
     asc_free(smc->asc);
@@ -145,6 +171,9 @@ void smc_shutdown(smc_dev_t *smc)
 
 smc_dev_t *smc_init(void)
 {
+    if (smc_kept)
+        return smc_kept;
+
     smc_dev_t *smc = calloc(1, sizeof(smc_dev_t));
     if (!smc)
         return NULL;
@@ -193,14 +222,65 @@ out_free:
     return NULL;
 }
 
-int smc_write_u32(smc_dev_t *smc, u32 key, u32 value)
+int smc_write(smc_dev_t *smc, u32 key, const void *buf, u32 size)
 {
-    memcpy(smc->shmem, &value, sizeof(value));
+    if (!smc || !buf || !size || size > 4)
+        return -1;
+    memcpy(smc->shmem, buf, size);
     u64 msg = FIELD_PREP(SMC_MSG_TYPE, SMC_WRITE_KEY);
-    msg |= FIELD_PREP(SMC_WRITE_KEY_SIZE, sizeof(value));
+    msg |= FIELD_PREP(SMC_WRITE_KEY_SIZE, size);
     msg |= FIELD_PREP(SMC_WRITE_KEY_KEY, key);
 
     return smc_cmd(smc, msg);
+}
+
+int smc_write_u32(smc_dev_t *smc, u32 key, u32 value)
+{
+    return smc_write(smc, key, &value, sizeof(value));
+}
+
+smc_dev_t *smc_keep_open(void)
+{
+    if (smc_kept)
+        return smc_kept;
+    smc_dev_t *smc = smc_init();
+    if (smc)
+        smc_kept = smc;
+    return smc;
+}
+
+void smc_close_kept(void)
+{
+    smc_dev_t *smc = smc_kept;
+
+    smc_kept = NULL;
+    smc_shutdown(smc);
+}
+
+int smc_poll(smc_dev_t *smc, u32 *events, int max, u32 *drops)
+{
+    struct rtkit_message msg;
+    int ret, n = 0;
+
+    if (!smc)
+        return -1;
+    /* drain the mailbox without waiting: 0 = nothing queued */
+    while ((ret = rtkit_recv(smc->rtkit, &msg)) != 0) {
+        if (ret < 0)
+            return -1;
+        if (msg.ep == SMC_ENDPOINT)
+            smc_handle_msg(smc, msg.msg);
+    }
+    while (n < max && smc->notify_count) {
+        events[n++] = smc->notify[smc->notify_head];
+        smc->notify_head = (smc->notify_head + 1) % SMC_NOTIFY_RING;
+        smc->notify_count--;
+    }
+    if (drops) {
+        *drops = smc->notify_drops;
+        smc->notify_drops = 0;
+    }
+    return n;
 }
 
 int smc_read(smc_dev_t *smc, u32 key, void *buf, u32 size)

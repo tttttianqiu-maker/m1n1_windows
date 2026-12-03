@@ -33,6 +33,9 @@
  *   0x038 FEATURES  bit0 Caps Lock LED driven, bit1 Fn lock on (v2)
  *   0x040 DIMS      16 bytes: width, height (u32, 1/100 mm), min_x, min_y,
  *                   max_x, max_y (s16) from multi-touch feature report 0xd9
+ *   0x100 BATT      battery block, `j613 battery` (dchid_proto.h DCHID_BATT_*)
+ *   0x180 LID       lid switch + power button block, `j613 lid` (lid_proto.h
+ *                   DCHID_LID_*; ACPI only, VERSION unchanged)
  *   0x400 DESC      1 KiB window: selected descriptor bytes
  *   0x800 REPORT    2 KiB window: oldest queued report bytes
  *

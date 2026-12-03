@@ -2054,9 +2054,10 @@ void hv_exc_irq(struct exc_info *ctx)
         static u32 synthetic_collision_logs;
         if (synthetic_collision_logs++ < 16)
             printf("HV: dropping AIC IRQ %u: collides with a synthetic vINTID (NVMe %u, AVHD %u, "
-                   "battery %u, Wi-Fi %u)\n",
+                   "battery %u, Wi-Fi %u, lid %u)\n",
                    irq, hv_pci_intx_irq(), HV_IRQ_SYNTHETIC_AVHD_VINTID,
-                   HV_IRQ_SYNTHETIC_BATT_VINTID, HV_IRQ_SYNTHETIC_VNET_VINTID);
+                   HV_IRQ_SYNTHETIC_BATT_VINTID, HV_IRQ_SYNTHETIC_VNET_VINTID,
+                   HV_IRQ_SYNTHETIC_LID_VINTID);
         aic_set_mask(irq, true);
         return;
     }

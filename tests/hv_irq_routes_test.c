@@ -37,6 +37,9 @@ int main(void)
     assert(!hv_irq_route_resolve_incoming(HV_IRQ_SYNTHETIC_BATT_VINTID, 64, &vintid));
     assert(!hv_irq_route_resolve_incoming(HV_IRQ_SYNTHETIC_VNET_VINTID, 64, &vintid));
     assert(!hv_irq_route_register(201, HV_IRQ_SYNTHETIC_VNET_VINTID, true));
+    /* ... nor the lid/power button GED */
+    assert(!hv_irq_route_resolve_incoming(HV_IRQ_SYNTHETIC_LID_VINTID, 64, &vintid));
+    assert(!hv_irq_route_register(202, HV_IRQ_SYNTHETIC_LID_VINTID, false));
     assert(vintid == 123);
     assert(hv_irq_route_resolve_incoming(857, 64, &vintid));
     assert(vintid == 857);
