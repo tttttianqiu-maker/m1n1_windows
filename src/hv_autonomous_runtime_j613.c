@@ -29,6 +29,7 @@
 #include "hv_dchid.h"
 #include "hv_j613_config.h"
 #include "hv_j613_plan.h"
+#include "hv_j613_wifi.h"
 #include "hv_kbdlight.h"
 #include "hv_launch_golden_j613.h"
 #include "hv_launch_j313.h"
@@ -424,7 +425,7 @@ static bool apply_switches(struct j613_runtime *rt)
         hv_battery_set_mode(true);
     if (rt->config.kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(rt->config.kbdlight))
         J613_LOG("WARNING: keyboard backlight not set up (see 'kbdlight:' above)\n");
-    J613_LOG("not ported: Wi-Fi (assisted only)\n");
+    hv_j613_wifi_start();
     return true;
 }
 
@@ -500,6 +501,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
     }
     if (rt->config.mtp && rt->config.trackpad)
         load_trackpad_firmware(rt);
+    hv_j613_wifi_load(rt->config.wifi, rt->esp);
 
     if (uartproxy_iodev >= IODEV_USB0 && uartproxy_iodev < IODEV_MAX) {
         rt->vuart_iodev = uartproxy_iodev;
@@ -536,6 +538,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
     return true;
 
 fail:
+    hv_j613_wifi_discard();
     nvme_shutdown();
     return false;
 }
@@ -613,5 +616,8 @@ enum hv_autonomous_result hv_autonomous_prepare_j613(const struct hv_autonomous_
     static struct j613_runtime runtime;
 
     memset(&runtime, 0, sizeof(runtime));
-    return hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);
+    enum hv_autonomous_result result =
+        hv_autonomous_prepare_with_ops(payload, status, &ops, &runtime);
+    hv_j613_wifi_discard(); /* a failed launch keeps no Wi-Fi key in the heap */
+    return result;
 }

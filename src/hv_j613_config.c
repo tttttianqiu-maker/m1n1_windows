@@ -15,6 +15,7 @@ void hv_j613_config_defaults(struct hv_j613_config *config)
         .battery = false,
         .kbdlight = HV_J613_KBDLIGHT_OFF,
         .usb_reset = false,
+        .wifi = HV_J613_WIFI_OFF,
     };
 }
 
@@ -82,6 +83,21 @@ static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char
         return !c->tz.set && hv_j613_tz_parse(v, vn, &c->tz);
     if (equals(k, kn, "utc_offset_minutes"))
         return !c->tz.set && hv_j613_tz_parse_minutes(v, vn, &c->tz);
+    if (equals(k, kn, "wifi")) {
+        static const char *const modes[] = {
+            [HV_J613_WIFI_OFF] = "off",
+            [HV_J613_WIFI_PROBE] = "probe",
+            [HV_J613_WIFI_BOOT] = "boot",
+            [HV_J613_WIFI_ON] = "on",
+        };
+        for (uint32_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+            if (equals(v, vn, modes[i])) {
+                c->wifi = i;
+                return true;
+            }
+        }
+        return false;
+    }
     if (equals(k, kn, "kbdlight")) {
         if (equals(v, vn, "off")) {
             c->kbdlight = HV_J613_KBDLIGHT_OFF;

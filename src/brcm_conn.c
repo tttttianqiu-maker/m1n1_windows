@@ -498,6 +498,22 @@ void brcm_conn_poll(void)
     }
 }
 
+int brcm_conn_start(void)
+{
+    if (!nnets) {
+        printf("wlan: no saved network, not joining\n");
+        return -1;
+    }
+    if (c.st == C_CONNECTED)
+        return 0;
+    c.st = C_WAIT;
+    c.t = get_ticks();
+    c.delay_ms = 0;
+    c.failed_rounds = 0;
+    printf("wlan: joining in the background (scan, then the strongest saved network)\n");
+    return 0;
+}
+
 int brcm_conn_connect(u32 budget_ms)
 {
     if (!nnets) {

@@ -29,6 +29,10 @@
  *   tz=<POSIX TZ>      zone for clock=on, e.g. CET-1CEST,M3.5.0,M10.5.0/3
  *   utc_offset_minutes=N  fixed zone instead, minutes east of UTC; at most
  *                      one of tz= / utc_offset_minutes= (default UTC)
+ *   wifi=off|probe|boot|on  built-in Wi-Fi (`j613 wifi ...`, default off): probe =
+ *                      PCIe + chip only; boot = + firmware from the ESP and the
+ *                      Windows adapter; on = + join a saved network
+ *                      (hv_j613_wifi.c, docs/J613-STANDALONE.md)
  *
  * Unknown keys are counted and ignored (forward compatibility); a bad value
  * or a malformed line makes the whole file invalid, and an invalid file never
@@ -38,6 +42,13 @@
 #define HV_J613_CONFIG_PATH     "m1n1/j613-standalone.conf"
 #define HV_J613_CONFIG_MAX_SIZE 4096u
 #define HV_J613_KBDLIGHT_OFF    UINT32_MAX
+
+enum hv_j613_wifi_mode {
+    HV_J613_WIFI_OFF,
+    HV_J613_WIFI_PROBE,
+    HV_J613_WIFI_BOOT,
+    HV_J613_WIFI_ON,
+};
 
 struct hv_j613_config {
     bool standalone;
@@ -50,6 +61,7 @@ struct hv_j613_config {
     bool usb_reset;
     struct hv_j613_clock_setting clock;
     struct hv_j613_tz tz;
+    uint32_t wifi; /* enum hv_j613_wifi_mode */
     uint32_t unknown_keys;
     uint32_t error_line; /* 1-based line of the first error, 0 if none */
 };
