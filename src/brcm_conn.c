@@ -33,7 +33,10 @@
 #define GRACE_MS          2000  /* link lost: the firmware may get it back itself */
 #define SAMPLE_MS         10000 /* link quality sample */
 #define SIGNAL_LOG_MS     60000
-#define MAX_ATTEMPTS      6     /* per round */
+/* per round: room for every saved network's attempts (plan_bss / plan_blind add at most
+   3 each); with 6, two networks with a wrong stored password filled the plan and every
+   other saved network in range was never tried, round after round */
+#define MAX_ATTEMPTS      (3 * BRCM_MAX_NETS)
 #define BAND_BOOST_DB     8     /* common.c brcmf_c_set_joinpref_default: 5 GHz +8 dB */
 
 static const u32 backoff_s[] = {5, 10, 20, 40, 60};
@@ -417,6 +420,24 @@ static void joining(void)
     c.delay_ms = SETTLE_MS;
 }
 
+/*
+ * Reconnecting, but the firmware has the link back by itself (its roam engine can take
+ * longer than GRACE_MS): keep that link instead of tearing it down with the next round's
+ * join. Only between joins (backoff pause, scan just ended): during a join attempt the link
+ * events belong to that attempt.
+ */
+static bool recovered_by_firmware(const struct brcm_link *l)
+{
+    if (!c.reconnecting || !(l->link && l->keyed))
+        return false;
+    printf("wlan: link back without a new join (firmware roam)\n");
+    c.reconnecting = false;
+    c.failed_rounds = 0;
+    c.st = C_CONNECTED;
+    sample_quality();
+    return true;
+}
+
 void brcm_conn_poll(void)
 {
     if (!nnets)
@@ -426,12 +447,14 @@ void brcm_conn_poll(void)
         case C_IDLE:
             return;
         case C_WAIT:
+            if (recovered_by_firmware(l))
+                return;
             if (ms_since(c.t) >= c.delay_ms)
                 start_round();
             return;
         case C_SCANNING: {
             int s = brcm_escan_poll();
-            if (s == BRCM_SCAN_RUNNING)
+            if (s == BRCM_SCAN_RUNNING || recovered_by_firmware(l))
                 return;
             plan_round();
             next_attempt();
