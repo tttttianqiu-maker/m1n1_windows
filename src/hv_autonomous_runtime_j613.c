@@ -578,7 +578,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_VALIDATE:
             return validate(rt, payload);
         case HV_AUTONOMOUS_STAGE_PLATFORM: {
-            /* run_uefi.py --allow-unsupported-cpufreq: no table for 0x8122. */
+            /* Like run_uefi.py --allow-unsupported-cpufreq: a failure keeps boot clocks. */
             int result = cpufreq_init();
             if (result)
                 J613_LOG("cpufreq_init=%d: CPUs stay at boot clocks\n", result);

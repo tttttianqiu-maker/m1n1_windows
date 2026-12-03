@@ -32,6 +32,7 @@
 #define WLAN_PORT       0
 #define WLAN_PWREN_GPIO 13  /* SMC GPIO, active high */
 #define WLAN_PERST_GPIO 187 /* AP GPIO, active low */
+#define WLAN_CLKREQ_PIN 183 /* AP pin, t8122.dtsi pcie_pins APPLE_PINMUX(183, 1) */
 #define AP_GPIO_T8122   0x2c7100000UL
 #define WLAN_DART_SID   1
 
@@ -175,6 +176,11 @@ static int link_up(void)
             printf("wlan: AP GPIO block not found, not touching PERST#\n");
             return -1;
         }
+        /* read-only: Linux t8122.dtsi pcie_pins muxes port 0's CLKREQ# (AP pin 183) to
+           function 1 at probe; m1n1 relies on iBoot having done that */
+        u32 clkreq = read32(gpio + 4 * WLAN_CLKREQ_PIN);
+        printf("wlan: CLKREQ# pin %d = 0x%x (periph function %u, Linux wants 1)\n",
+               WLAN_CLKREQ_PIN, clkreq, (unsigned int)FIELD_GET(GPIO_PERIPH, clkreq));
         set32(port + PORT_APPCLK, PORT_APPCLK_EN);
         ap_gpio_out(gpio, WLAN_PERST_GPIO, false); /* assert PERST# */
         if (smc_gpio_set(WLAN_PWREN_GPIO, true)) {

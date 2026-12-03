@@ -12,7 +12,12 @@ hv_guest_memory_map_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
+firmware_version_test
 cpufreq_state_test
+mmu_secondary_policy_test
+wdt_policy_test
+pmgr_ps_policy_test
+cyc_ovrd_policy_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
 hv_bootstrap_test
@@ -69,6 +74,8 @@ usb_dwc3_bulk_state_test
 usb_hotplug_test
 usb_guest_reset_seq_test
 lid_proto_test
+nvme_tcb_test
+poweroff_proto_test
 "
 
 # rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
@@ -115,6 +122,10 @@ for name in "$@"; do
         display_guest_test)
             definitions="-DDISPLAY_GUEST_HOST_TEST"
             sources="$sources src/display_guest.c"
+            ;;
+        firmware_version_test)
+            definitions="-DFIRMWARE_VERSION_HOST_TEST"
+            sources="$sources src/firmware_version.c"
             ;;
         cpufreq_state_test)
             sources="$sources src/cpufreq_state.c"
@@ -313,13 +324,28 @@ for name in "$@"; do
             definitions="-DUSB_GUEST_RESET_SEQ_HOST_TEST"
             sources="$sources src/usb_guest_reset_seq.c"
             ;;
+        nvme_tcb_test)
+            definitions="-DNVME_TCB_HOST_TEST"
+            ;;
         lid_proto_test)
             definitions="-DLID_PROTO_HOST_TEST"
             sources="$sources src/lid_proto.c"
             ;;
+        poweroff_proto_test)
+            definitions="-DPOWEROFF_PROTO_HOST_TEST"
+            sources="$sources src/poweroff_proto.c"
+            ;;
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"
             sources="$sources src/usb_dwc3_bulk_state.c"
+            ;;
+        cyc_ovrd_policy_test)
+            ;;
+        pmgr_ps_policy_test)
+            ;;
+        wdt_policy_test)
+            ;;
+        mmu_secondary_policy_test)
             ;;
         *)
             echo "unknown host test: $name" >&2

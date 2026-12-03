@@ -85,6 +85,7 @@ static int set_pstate(const struct cluster_t *cluster, uint32_t pstate)
             case T6021:
             case T6022:
             case T6031:
+            case T8122:
                 val &= ~CLUSTER_PSTATE_DESIRED1;
                 val |= CLUSTER_PSTATE_SET | FIELD_PREP(CLUSTER_PSTATE_DESIRED1, pstate);
                 break;
@@ -173,11 +174,13 @@ int cpufreq_init_cluster(const struct cluster_t *cluster, const struct feat_t *f
         case T6021:
         case T6022:
         case T6031:
+        case T8122:
             /* Unknown */
             write64(cluster->base + 0x440f8, 1);
 
-            /* Initialize APSC */
-            set64(cluster->base + 0x200f8, BIT(40));
+            /* Initialize APSC (APSC snooze); not on T8122, as upstream 59dd4575 */
+            if (cpufreq_init_sets_apsc_snooze(chip_id))
+                set64(cluster->base + 0x200f8, BIT(40));
             break;
         default:
             printf("cpufreq: Chip 0x%x is unsupported\n", chip_id);
@@ -334,6 +337,18 @@ static const struct cluster_t t6031_clusters[] = {
     {},
 };
 
+/*
+ * T8122 (M3): same cluster bases and P-states as upstream m1n1 59dd4575
+ * (t6030_clusters reused there). Asahi t8122.dtsi has cpufreq@210e20000 /
+ * cpufreq@211e20000 (= base + 0x20000, as on T8112) and E-core OPP levels
+ * 1..7 / P-core 1..20, so default 5 = 2268 MHz (E) and 6 = 2172 MHz (P).
+ */
+static const struct cluster_t t8122_clusters[] = {
+    {"ECPU0", 0x210e00000, false, 1, 5},
+    {"PCPU0", 0x211e00000, true, 1, 6},
+    {},
+};
+
 static const struct cluster_t t6030_clusters[] = {
     {"ECPU0", 0x210e00000, false, 1, 5},
     {"PCPU0", 0x211e00000, true, 1, 6},
@@ -376,6 +391,8 @@ const struct cluster_t *cpufreq_get_clusters(void)
             return t6022_clusters;
         case T6030:
             return t6030_clusters;
+        case T8122:
+            return t8122_clusters;
         case T6031:
             return t6031_clusters;
         default:
@@ -444,6 +461,17 @@ static const struct feat_t t8112_features[] = {
     {},
 };
 
+/* upstream m1n1 59dd4575: like T6030 but without the cpu-apsc entry */
+static const struct feat_t t8122_features[] = {
+    {"ppt-thrtl", 0x48400, 0, BIT(63), 0, false},
+    {"ppt-thrtl", 0x48408, 0, BIT(63), 0, false},
+    {"llc-thrtl", 0x40270, 0, BIT(63), 0, false},
+    {"amx-thrtl", 0x40250, 0, BIT(63), 0, false},
+    {"cpu-fixed-freq-pll-relock", CLUSTER_PSTATE, 0, CLUSTER_PSTATE_FIXED_FREQ_PLL_RECLOCK, 0,
+     false},
+    {},
+};
+
 static const struct feat_t t6020_features[] = {
     {"cpu-apsc", CLUSTER_PSTATE, CLUSTER_PSTATE_M2_APSC_DIS, 0, CLUSTER_PSTATE_APSC_BUSY, false},
     {"ppt-thrtl", 0x48400, 0, BIT(63), 0, false},
@@ -499,6 +527,8 @@ const struct feat_t *cpufreq_get_features(void)
             return t8103_features;
         case T8112:
             return t8112_features;
+        case T8122:
+            return t8122_features;
         case T6020:
         case T6021:
         case T6022:
