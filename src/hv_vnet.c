@@ -272,7 +272,10 @@ static void needs_reset(const char *why)
     printf("vnet: device error (%s): NEEDS_RESET\n", why);
     vn.status |= S_NEEDS_RESET;
     vn.generation++;
-    raise(ISR_CONFIG);
+    /* 2.1.2: the configuration change notification goes out once DRIVER_OK is set (a
+       queue refused at enable time comes before it; the driver sees the status bit) */
+    if (vn.status & S_DRIVER_OK)
+        raise(ISR_CONFIG);
 }
 
 /* ---------- RX: Wi-Fi -> guest ---------- */
@@ -555,6 +558,15 @@ static void common_write(u32 off, u64 val, u32 bytes)
             return;
         case 0x1c:
             if (val & 1) {
+                /* 2.7 (split virtqueue alignment): descriptor table 16, driver area 2,
+                   device area 4 bytes. The idx fields are read and written with LDARH /
+                   STLRH, which take an alignment fault at EL2 on a misaligned address (one
+                   that crosses 16 bytes even with FEAT_LSE2): a driver that ignores the
+                   rule gets DEVICE_NEEDS_RESET instead of crashing the hypervisor */
+                if ((q->desc & 15) || (q->avail & 1) || (q->used & 3)) {
+                    needs_reset("virtqueue not aligned");
+                    return;
+                }
                 q->enabled = true;
                 q->last_avail = q->used_idx = 0;
             }
