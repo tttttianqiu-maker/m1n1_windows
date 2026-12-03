@@ -36,5 +36,11 @@ int hv_vgic_diag_repend_live_intid(u64 lrs[HV_VGIC_DIAG_LR_COUNT], u32 intid);
 struct hv_vgic_level_result hv_vgic_diag_sync_level_lr(u64 lr, bool asserted);
 u64 hv_vgic_diag_eoi_lr(u64 lr);
 bool hv_vgic_diag_priority_deliverable(u32 priority, u32 pmr, u32 running_priority);
+/*
+ * ICV_HPPIR1_EL1 from the list registers: the INTID of the highest-priority (lowest value,
+ * lowest LR on a tie) purely Pending group-1 LR, 1023 (spurious) when there is none.
+ * Nothing is acknowledged.
+ */
+u32 hv_vgic_diag_hppir1(const u64 lrs[HV_VGIC_DIAG_LR_COUNT], u32 count);
 
 #endif

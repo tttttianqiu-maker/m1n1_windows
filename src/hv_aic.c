@@ -37,7 +37,7 @@ static bool trace_aic_event(struct exc_info *ctx, u64 addr, u64 *val, bool write
     u16 type = FIELD_GET(AIC_EVENT_TYPE, *val);
     u16 num = FIELD_GET(AIC_EVENT_NUM, *val);
 
-    if (die > AIC_MAX_DIES)
+    if (die >= AIC_MAX_DIES) /* trace_hw_num has AIC_MAX_DIES rows */
         return true;
 
     switch (type) {
@@ -57,10 +57,16 @@ static bool trace_aic_event(struct exc_info *ctx, u64 addr, u64 *val, bool write
 bool hv_trace_irq(u32 type, u32 num, u32 count, u32 flags)
 {
     dprintf("HV: hv_trace_irq type: %u start: %u num: %u flags: 0x%x\n", type, num, count, flags);
+    if (!aic) {
+        printf("HV: AIC not initialized\n");
+        return false;
+    }
     if (type == AIC_EVENT_TYPE_HW) {
         u32 die = num / aic->max_irq;
         num %= AIC_MAX_HW_NUM;
-        if (die >= aic->max_irq || num >= AIC_MAX_HW_NUM || count > AIC_MAX_HW_NUM - num) {
+        /* die indexes trace_hw_num[AIC_MAX_DIES]; it was checked against max_irq */
+        if (die >= AIC_MAX_DIES || die >= aic->nr_die || num >= AIC_MAX_HW_NUM ||
+            count > AIC_MAX_HW_NUM - num) {
             printf("HV: invalid IRQ range: (%u, %u) for die %u\n", num, num + count, die);
             return false;
         }

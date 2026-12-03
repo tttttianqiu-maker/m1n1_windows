@@ -51,6 +51,7 @@ hv_watchdog_snapshot_test
 hv_wfx_policy_test
 hv_adt_window_test
 hv_apple_input_contract_test
+hv_psci_cpu_test
 hv_sgi_pending_test
 hv_sgi_diag_test
 hv_vgic_diag_test
@@ -219,6 +220,10 @@ for name in "$@"; do
         hv_apple_input_contract_test)
             definitions="-DHV_APPLE_INPUT_HOST_TEST"
             sources="$sources src/hv_apple_input.c"
+            ;;
+        hv_psci_cpu_test)
+            definitions="-DHV_PSCI_CPU_HOST_TEST"
+            sources="$sources src/hv_psci_cpu.c"
             ;;
         hv_sgi_pending_test)
             definitions="-DHV_SGI_PENDING_HOST_TEST"

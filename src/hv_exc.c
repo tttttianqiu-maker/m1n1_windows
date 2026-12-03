@@ -940,6 +940,43 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
                 hv_vgic3_do_eoir1(regs[rt]);
             }
             return true;
+        //
+        // The rest of what TALL1/TC trap (Arm IHI 0069, ICH_HCR_EL2). Unhandled, each was
+        // an unhandled sync exception that stopped the guest.
+        //
+        case SYSREG_ISS(ICC_HPPIR1_EL1):
+            if(is_read)
+                regs[rt] = hv_vgic3_hppir1();
+            return true;
+        case SYSREG_ISS(ICC_AP1R0_EL1):
+        case SYSREG_ISS(ICC_AP1R1_EL1):
+        case SYSREG_ISS(ICC_AP1R2_EL1):
+        case SYSREG_ISS(ICC_AP1R3_EL1):
+            //
+            // Active priorities are not modelled: IAR/EOI are emulated on the LRs and the
+            // running priority is derived from active LRs (hv_vgic3_running_priority).
+            // Reads as "nothing active" (what Linux writes at boot), writes ignored.
+            //
+            if(is_read)
+                regs[rt] = 0;
+            return true;
+        case SYSREG_ISS(ICC_DIR_EL1):
+            //
+            // Deactivation is part of the emulated EOIR (hv_vgic_diag_eoi_lr), also with
+            // EOImode = 1, so the LR is already inactive: nothing left to deactivate.
+            //
+            if(is_read)
+                regs[rt] = 0;
+            return true;
+        case SYSREG_ISS(ICC_SGI0R_EL1):
+        case SYSREG_ISS(ICC_ASGI1R_EL1):
+            //
+            // Group 0 / other-security-state group 1 SGIs: only group 1 is injected (LR
+            // GRP1) and GICD_CTLR.DS = 1, so these generate nothing here.
+            //
+            if(is_read)
+                regs[rt] = 0;
+            return true;
 
 
 #ifdef ENABLE_VGIC_MODULE
@@ -950,38 +987,18 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
             }
             else{
                 u64 sgir_value = regs[rt];
-                u32 aff1, aff2, aff3;
-                u32 aff0_targets;
-                int virq, irm, rs;
+                int virq = (sgir_value >> ICH_SGI_IRQ_SHIFT ) & ICH_SGI_IRQ_MASK;
 
-                rs = (sgir_value >> ICH_SGI_RS_SHIFT) & ICH_SGI_RS_MASK;
-                irm = (sgir_value >> ICH_SGI_IRQMODE_SHIFT) & ICH_SGI_IRQMODE_MASK;
-                virq = (sgir_value >> ICH_SGI_IRQ_SHIFT ) & ICH_SGI_IRQ_MASK;
-                aff1 = ICH_SGI_AFF1(sgir_value);
-                aff2 = ICH_SGI_AFF2(sgir_value);
-                aff3 = ICH_SGI_AFF3(sgir_value);
-                aff0_targets = sgir_value & ICH_SGI_TARGETLIST_MASK;
-
+                //
+                // hv_sgi1r_targets_pe(): an empty TargetList is a valid write that
+                // targets nobody (it used to return false here, i.e. an unhandled trap
+                // that stopped the guest), and RS selects which 16 Aff0 values the
+                // TargetList bits stand for (it was ignored, so an RS != 0 write hit the
+                // cores of RS 0).
+                //
                 for(int cpu = 0; cpu < num_cpus; cpu++){
-                    if(irm == ICH_SGI_TARGET_OTHERS){
-                        if(smp_id() == cpu)
-                            continue;
-                    } else if(irm == ICH_SGI_TARGET_LIST){
-                        if(aff0_targets == 0)
-                            return false;
-                        u64 mpidr =  smp_get_mpidr(cpu);
-
-                        if(MPIDR_AFF3(mpidr) != aff3)
-                            continue;
-                        if(MPIDR_AFF2(mpidr) != aff2)
-                            continue;
-                        if(MPIDR_AFF1(mpidr) != aff1)
-                            continue;
-                        if(!(aff0_targets & BIT( MPIDR_AFF0(mpidr))))
-                            continue;
-                    } else{
-                        return false;
-                    }
+                    if(!hv_sgi1r_targets_pe(sgir_value, smp_get_mpidr(cpu), smp_id() == cpu))
+                        continue;
                     //
                     // Use the priority the TARGET core programmed for this SGI. It was
                     // hardcoded to 0x20, but SGI priorities are per-redistributor and Windows
@@ -2067,9 +2084,15 @@ void hv_exc_irq(struct exc_info *ctx)
         );
     }
     else{
+        //
+        // Queued while every LR is busy: carry the priority the guest programmed, as
+        // the direct injection above does. A fixed 0x40 delivered the device at a
+        // priority the guest never assigned to it, so the PMR (IRQL) test in
+        // hv_vgic3_update_vi() and the guest's own IRQL bookkeeping used the wrong one.
+        //
         virq_t pending = { 
             .vintid = vintid,
-            .priority = 0x40, 
+            .priority = hv_vgic3_get_priority(vintid), 
             .active = false, 
             .pending = true,
             .hw_status = false,

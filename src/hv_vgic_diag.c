@@ -101,3 +101,24 @@ bool hv_vgic_diag_priority_deliverable(u32 priority, u32 pmr, u32 running_priori
     (void)running_priority;
     return priority < pmr;
 }
+
+u32 hv_vgic_diag_hppir1(const u64 lrs[HV_VGIC_DIAG_LR_COUNT], u32 count)
+{
+    u32 best = 1023, best_prio = 0x100;
+
+    if (!lrs)
+        return best;
+    if (count > HV_VGIC_DIAG_LR_COUNT)
+        count = HV_VGIC_DIAG_LR_COUNT;
+    for (u32 i = 0; i < count; i++) {
+        u32 state = (lrs[i] >> 62) & 3;
+        u32 prio = (lrs[i] >> 48) & 0xff;
+        if (state != 1 || !(lrs[i] & (1ULL << 60)))
+            continue;
+        if (prio < best_prio) {
+            best_prio = prio;
+            best = lrs[i] & 0xffff;
+        }
+    }
+    return best;
+}

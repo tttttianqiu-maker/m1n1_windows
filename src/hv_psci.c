@@ -18,6 +18,7 @@
 
 #include "hv.h"
 #include "hv_psci.h"
+#include "hv_psci_cpu.h"
 #include "assert.h"
 #include "exception.h"
 #include "cpu_regs.h"
@@ -1268,26 +1269,26 @@ int hv_psci_validate_mpidr_exists(uint64_t mpidr) {
 
 unsigned int hv_psci_translate_mpidr_to_cpu(unsigned int target_cpu) {
    //
-   // Clear the upper 16 bits, as every "reg" identifier for now is unique.
+   // Compare the low 16 bits (every "reg" identifier is unique there) of populated
+   // slots only: unpopulated slots past the last core also hold 0, which once sent
+   // CPU_ON 0x0 (Sawtooth-0 on J613) to nonexistent CPU23 and left the boot CPU waiting
+   // forever (EXP-20261107-026).
    //
-   unsigned int mpidr_reg_to_check = target_cpu & 0x0000ffff;
-   unsigned int result = 0xff;
-   for(int i = 0; i < MAX_CPUS; i++) {
-      unsigned int saved_reg_value = psci_cpu_data_array[i].reg_value;
-      //
-      // First match only: unpopulated slots past the last core also hold 0, so a
-      // last-match search sent CPU_ON 0x0 (Sawtooth-0 on J613) to nonexistent CPU23
-      // and the boot CPU waited forever (EXP-20261107-026).
-      //
-      if(mpidr_reg_to_check == saved_reg_value) {
-         result = i;
-         break;
-      }
+   unsigned int regs[MAX_CPUS];
+   for(int i = 0; i < MAX_CPUS; i++)
+      regs[i] = psci_cpu_data_array[i].reg_value;
+   int cpu = hv_psci_cpu_from_mpidr(regs, adt_cpu_nodes, MAX_CPUS, target_cpu);
+   //
+   // An MPIDR that names no CPU is the guest's mistake, and the caller answers it with
+   // PSCI INVALID_PARAMETERS (Arm DEN 0022, CPU_ON). This used to panic(), so a CPU_ON
+   // for a core the ADT does not have (a MADT/ADT mismatch, or any guest probing) took
+   // the whole hypervisor down.
+   //
+   if(cpu < 0) {
+      printf("PSCI: MPIDR 0x%x matches no CPU\n", target_cpu);
+      return 0xff;
    }
-   if(result == 0xff) {
-      panic("PSCI DEBUG: MPIDR translation failed\n");
-   }
-   return result;
+   return (unsigned int)cpu;
 }
 
 /**
@@ -1744,6 +1745,8 @@ bool hv_handle_psci_smc(struct exc_info *ctx) {
             break; 
          case PSCI_CPU_OFF_FUNCTION_ID:
             retval = hv_psci_turn_off_cpu();
+            /* returns only on failure (DENIED); x0 must carry it (Arm DEN 0022, CPU_OFF) */
+            ctx->regs[0] = retval;
             break;
          case PSCI_CPU_ON_ARM32_FUNCTION_ID:
             retval = hv_psci_turn_on_cpu(w1, w2, w3);
@@ -1797,6 +1800,15 @@ bool hv_handle_psci_smc(struct exc_info *ctx) {
          case PSCI_MEM_CHECK_RANGE_ARM64_FUNCTION_ID:
             retval = hv_psci_mem_protect_check_range(ctx->regs[1], ctx->regs[2]);
             ctx->regs[0] = retval;
+            break;
+         default:
+            //
+            // Unknown SMC64 function: SMCCC (Arm DEN 0028, "Unknown Function Identifier")
+            // returns -1 in x0, as the SMC32 default above does. x0 used to come back
+            // unchanged - the function ID itself, e.g. 0xC4000004 (AFFINITY_INFO64),
+            // which a caller reads as a (negative, nonsense) status.
+            //
+            ctx->regs[0] = PSCI_STATUS_NOT_SUPPORTED;
             break;
      }
    }
