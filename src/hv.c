@@ -2,6 +2,7 @@
 
 #include "hv.h"
 #include "hv_battery.h"
+#include "hv_lid.h"
 #include "hv_usb_hotplug.h"
 #include "hv_adt_window.h"
 #include "hv_dchid.h"
@@ -1524,6 +1525,7 @@ void hv_tick(struct exc_info *ctx)
     hv_mtp_poll();
     hv_dchid_poll();
     hv_battery_poll();
+    hv_lid_poll();
     hv_usb_hotplug_poll();
     wlan_poll();
     hv_vnet_poll();
