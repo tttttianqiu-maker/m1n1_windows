@@ -221,3 +221,39 @@ int smc_read(smc_dev_t *smc, u32 key, void *buf, u32 size)
     memcpy(buf, &value, size);
     return 0;
 }
+
+/*
+ * Linux drivers/mfd/macsmc.c apple_smc_rw_locked(): data of up to 4 bytes comes
+ * back inline in the reply, bigger data is copied from the shared SRAM buffer
+ * (Device memory: byte reads). The reply's size field is the key's real size;
+ * apple_smc_read() returns it and rtc-macsmc.c rejects a mismatch.
+ */
+#define SMC_MAX_SIZE 255
+
+int smc_read_exact(smc_dev_t *smc, u32 key, void *buf, u32 size)
+{
+    u64 result;
+
+    if (!smc || !buf || !size || size > SMC_MAX_SIZE || (size > 4 && !smc->shmem))
+        return -1;
+    u64 msg = FIELD_PREP(SMC_MSG_TYPE, SMC_READ_KEY);
+    msg |= FIELD_PREP(SMC_READ_KEY_SIZE, size);
+    msg |= FIELD_PREP(SMC_WRITE_KEY_KEY, key);
+
+    int ret = smc_cmd_result(smc, msg, &result);
+    if (ret)
+        return ret;
+    if (FIELD_GET(SMC_RESULT_SIZE, result) != size) {
+        printf("SMC: key 0x%08x has %lu bytes, expected %u\n", key,
+               FIELD_GET(SMC_RESULT_SIZE, result), size);
+        return -1;
+    }
+    if (size <= 4) {
+        u32 value = FIELD_GET(SMC_RESULT_VALUE, result);
+        memcpy(buf, &value, size);
+    } else {
+        for (u32 i = 0; i < size; i++)
+            ((u8 *)buf)[i] = read8((u64)smc->shmem + i);
+    }
+    return 0;
+}

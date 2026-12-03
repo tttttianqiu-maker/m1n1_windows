@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hv_j613_rtc.h"
+
 /*
  * Standalone J613 switches, read from the stub ESP (m1n1/j613-standalone.conf)
  * instead of the Hackintosh's firmware/ folder that run_uefi.py reads.
@@ -22,6 +24,11 @@
  *   battery=on|off     `j613 battery on` (default off)
  *   kbdlight=off|0..8  `j613 kbdlight on N` (default off)
  *   usb_reset=on|off   `j613 usb reset` (default off)
+ *   clock=on|off|YYYY-MM-DD[THH:MM]  guest wall clock (`j613 clock`;
+ *                      default on = the Air's RTC, hv_j613_rtc.h)
+ *   tz=<POSIX TZ>      zone for clock=on, e.g. CET-1CEST,M3.5.0,M10.5.0/3
+ *   utc_offset_minutes=N  fixed zone instead, minutes east of UTC; at most
+ *                      one of tz= / utc_offset_minutes= (default UTC)
  *
  * Unknown keys are counted and ignored (forward compatibility); a bad value
  * or a malformed line makes the whole file invalid, and an invalid file never
@@ -41,6 +48,8 @@ struct hv_j613_config {
     bool battery;
     uint32_t kbdlight; /* HV_J613_KBDLIGHT_OFF or 0..8 */
     bool usb_reset;
+    struct hv_j613_clock_setting clock;
+    struct hv_j613_tz tz;
     uint32_t unknown_keys;
     uint32_t error_line; /* 1-based line of the first error, 0 if none */
 };

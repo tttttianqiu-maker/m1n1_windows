@@ -269,6 +269,8 @@ static bool prepare_boot_data(struct j613_runtime *rt, struct hv_autonomous_stat
         J613_LOG("guest ADT edit failed\n");
         return false;
     }
+    /* run_uefi.py's last ADT edit: `j613 clock`, from the RTC (hv_j613_rtc_hw.c). */
+    hv_j613_wall_clock_apply(&ed, &rt->config.clock, &rt->config.tz);
     memset((u8 *)guest_adt + ed.size, 0, window - ed.size);
     J613_LOG("guest ADT 0x%x -> 0x%x bytes: removed %u USB%d nodes, %u __OS_LOG, product %s%s\n",
              devtree_size, ed.size, edits.removed_nodes, rt->usb_debug_index,
@@ -422,7 +424,7 @@ static bool apply_switches(struct j613_runtime *rt)
         hv_battery_set_mode(true);
     if (rt->config.kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(rt->config.kbdlight))
         J613_LOG("WARNING: keyboard backlight not set up (see 'kbdlight:' above)\n");
-    J613_LOG("not ported: Wi-Fi (assisted only), guest wall clock (Mu default time)\n");
+    J613_LOG("not ported: Wi-Fi (assisted only)\n");
     return true;
 }
 
