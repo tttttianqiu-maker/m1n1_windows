@@ -12,6 +12,7 @@
 #include "hv_wfx_policy.h"
 #include "assert.h"
 #include "cpu_regs.h"
+#include "cyc_ovrd_policy.h"
 #include "display.h"
 #include "gxf.h"
 #include "hv_diag.h"
@@ -220,9 +221,12 @@ static void hv_configure_guest_wfi(void)
      * across HalProcessorIdle's WFI, and the first KfRaiseIrql dereference then
      * bugchecks at address 0x38.  Mode 2 still waits for an interrupt; it only
      * prevents the undocumented deep power transition from discarding guest
-     * architectural state.
+     * architectural state. DISABLE_WFI_RET is cleared too: a core that went
+     * through cpu_sleep() (PSCI CPU_OFF, smp_stop_secondaries) keeps it set,
+     * and with it WFI loses the register file even in mode 2 (upstream m1n1
+     * c22ca847).
      */
-    reg_mask(SYS_IMP_APL_CYC_OVRD, CYC_OVRD_WFI_MODE_MASK, CYC_OVRD_WFI_MODE(2));
+    msr(SYS_IMP_APL_CYC_OVRD, cyc_ovrd_guest_wfi_value(mrs(SYS_IMP_APL_CYC_OVRD)));
     sysop("isb");
 }
 

@@ -2,6 +2,7 @@
 
 #include "chickens.h"
 #include "cpu_regs.h"
+#include "cyc_ovrd_policy.h"
 #include "midr.h"
 #include "uart.h"
 #include "utils.h"
@@ -32,6 +33,12 @@ void init_t8122_everest(int rev);
 void init_t8122_sawtooth(int rev);
 void init_t6031_sawtooth(int rev);
 void init_t6031_everest(int rev);
+
+_Static_assert(CYC_OVRD_POLICY_FIQ_MODE_MASK == CYC_OVRD_FIQ_MODE_MASK, "CYC_OVRD layout");
+_Static_assert(CYC_OVRD_POLICY_IRQ_MODE_MASK == CYC_OVRD_IRQ_MODE_MASK, "CYC_OVRD layout");
+_Static_assert(CYC_OVRD_POLICY_WFI_MODE_MASK == CYC_OVRD_WFI_MODE_MASK, "CYC_OVRD layout");
+_Static_assert(CYC_OVRD_POLICY_WFI_MODE(2) == CYC_OVRD_WFI_MODE(2), "CYC_OVRD layout");
+_Static_assert(CYC_OVRD_POLICY_DISABLE_WFI_RET == CYC_OVRD_DISABLE_WFI_RET, "CYC_OVRD layout");
 
 struct midr_part_info {
     int part;
@@ -233,10 +240,12 @@ void init_cpu(void)
     }
 
     if (cpu_features->cyc_ovrd) {
-        /* Unmask external IRQs, set WFI mode to up (2) */
-        reg_mask(SYS_IMP_APL_CYC_OVRD,
-                 CYC_OVRD_FIQ_MODE_MASK | CYC_OVRD_IRQ_MODE_MASK | CYC_OVRD_WFI_MODE_MASK,
-                 CYC_OVRD_FIQ_MODE(0) | CYC_OVRD_IRQ_MODE(0) | CYC_OVRD_WFI_MODE(2));
+        /*
+         * Unmask external IRQs, set WFI mode to up (2), enable WFI retention.
+         * DISABLE_WFI_RET survives a core stop/start (cpu_sleep() sets it), so
+         * clear it here as upstream m1n1 c22ca847 does.
+         */
+        msr(SYS_IMP_APL_CYC_OVRD, cyc_ovrd_init_value(mrs(SYS_IMP_APL_CYC_OVRD)));
     }
 
     // Enable branch prediction state retention across ACC sleep

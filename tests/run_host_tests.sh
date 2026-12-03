@@ -13,6 +13,7 @@ chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
 cpufreq_state_test
+cyc_ovrd_policy_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
 hv_bootstrap_test
@@ -320,6 +321,8 @@ for name in "$@"; do
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"
             sources="$sources src/usb_dwc3_bulk_state.c"
+            ;;
+        cyc_ovrd_policy_test)
             ;;
         *)
             echo "unknown host test: $name" >&2
