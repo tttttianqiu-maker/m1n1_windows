@@ -11,8 +11,9 @@
  * Self-contained editor for an Apple device tree held in a caller-owned
  * buffer (the guest copy at the layout's ADT address).
  *
- * m1n1's adt_*() accessors (rust/src/adt.rs) ignore their tree argument and
- * always work on the global host ADT, so they cannot edit a guest copy. This
+ * m1n1's adt_*() accessors (rust/src/adt.rs) work on the tree they are given
+ * but can only overwrite a property of the same size in place; they cannot
+ * add, grow, shrink or delete. This
  * module does what the Python proxyclient ADT class does for the assisted
  * launch (setup_adt(), load_raw()), on an explicit buffer, with every offset
  * bounds-checked against the buffer and every growth checked against the

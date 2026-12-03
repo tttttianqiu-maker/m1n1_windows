@@ -10,6 +10,7 @@
 #include "heapblock.h"
 #include "hv.h"
 #include "hv_assisted_layout.h"
+#include "hv_guest_memory_map.h"
 #include "hv_launch_golden_j313.h"
 #include "hv_launch_j313.h"
 #include "hv_launch_preflight.h"
@@ -21,6 +22,7 @@
 #include "display.h"
 #include "memory.h"
 #include "minilzlib/minlzma.h"
+#include "nvme.h"
 #include "string.h"
 #include "tinf/tinf.h"
 #include "types.h"
@@ -38,6 +40,7 @@ struct hv_autonomous_runtime {
     struct hv_launch_j313_host_state base_state;
     struct hv_launch_preflight preflight;
     u64 firmware_entry;
+    struct hv_autonomous_setup setup;
 };
 
 static bool publish_runtime_launch_state(struct hv_autonomous_runtime *runtime,
@@ -211,7 +214,6 @@ static bool prepare_boot_data(struct hv_autonomous_runtime *runtime,
     u64 preoslog[2] = {0};
     int source_memory_map = adt_path_offset(adt, "/chosen/memory-map");
     void *guest_adt = (void *)layout->adt_base;
-    int guest_memory_map;
 
     if (source_memory_map < 0 ||
         !read_memory_map_region(adt, source_memory_map, "TrustCache", trust_cache, true) ||
@@ -236,30 +238,18 @@ static bool prepare_boot_data(struct hv_autonomous_runtime *runtime,
     if (preoslog[1])
         memcpy((void *)runtime->guest_layout.preoslog_base, (void *)preoslog[0], preoslog[1]);
 
-    guest_memory_map = adt_path_offset(guest_adt, "/chosen/memory-map");
-    u64 guest_trust_cache[2] = {runtime->guest_layout.trust_cache_base, trust_cache[1]};
-    u64 guest_sepfw[2] = {runtime->guest_layout.sepfw_base, sepfw[1]};
-    u64 guest_preoslog[2] = {runtime->guest_layout.preoslog_base, preoslog[1]};
-    u64 guest_device_tree[2] = {runtime->guest_layout.adt_base,
-                                ALIGN_UP(cur_boot_args.devtree_size, HV_ASSISTED_ALIGNMENT)};
-    u64 guest_boot_args[2] = {runtime->guest_layout.boot_args_base,
-                              HV_ASSISTED_BOOTARGS_SIZE};
-    u64 guest_kernel[2] = {runtime->guest_layout.firmware_base, 0};
-    if (guest_memory_map < 0 ||
-        adt_setprop(guest_adt, guest_memory_map, "TrustCache", guest_trust_cache,
-                    sizeof(guest_trust_cache)) < 0 ||
-        adt_setprop(guest_adt, guest_memory_map, "SEPFW", guest_sepfw,
-                    sizeof(guest_sepfw)) < 0 ||
-        adt_setprop(guest_adt, guest_memory_map, "DeviceTree", guest_device_tree,
-                    sizeof(guest_device_tree)) < 0 ||
-        adt_setprop(guest_adt, guest_memory_map, "BootArgs", guest_boot_args,
-                    sizeof(guest_boot_args)) < 0 ||
-        (preoslog[1] && adt_setprop(guest_adt, guest_memory_map, "preoslog",
-                                   guest_preoslog, sizeof(guest_preoslog)) < 0))
-        return false;
-    if (adt_getprop(guest_adt, guest_memory_map, "Kernel_mach__header", NULL) &&
-        adt_setprop(guest_adt, guest_memory_map, "Kernel_mach__header", guest_kernel,
-                    sizeof(guest_kernel)) < 0)
+    /* The guest copy, not the host ADT: adt_setprop() edits the tree it is
+     * given (it used to ignore it and edit the host ADT). */
+    const struct hv_guest_memory_map guest_map = {
+        .trust_cache = {runtime->guest_layout.trust_cache_base, trust_cache[1]},
+        .sepfw = {runtime->guest_layout.sepfw_base, sepfw[1]},
+        .device_tree = {runtime->guest_layout.adt_base,
+                        ALIGN_UP(cur_boot_args.devtree_size, HV_ASSISTED_ALIGNMENT)},
+        .boot_args = {runtime->guest_layout.boot_args_base, HV_ASSISTED_BOOTARGS_SIZE},
+        .preoslog = {runtime->guest_layout.preoslog_base, preoslog[1]},
+        .kernel_header = {runtime->guest_layout.firmware_base, 0},
+    };
+    if (!hv_guest_memory_map_apply(guest_adt, &guest_map))
         return false;
 
     guest_args.phys_base = layout->phys_base;
@@ -302,10 +292,11 @@ static bool prepare_boot_data(struct hv_autonomous_runtime *runtime,
     return prepare_secondary_rvbars(runtime->guest_layout.firmware_base);
 }
 
-static bool map_stage2(const struct hv_autonomous_runtime *runtime)
+static bool map_stage2(struct hv_autonomous_runtime *runtime)
 {
     const struct hv_autonomous_layout *layout = &J313_AUTONOMOUS_LAYOUT;
 
+    runtime->setup.hv_initialised = true; /* from here on, no in-place proxy */
     if (!hv_init())
         return false;
     /* Assisted HV.init() establishes the complete guest EL1 register image
@@ -442,6 +433,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_VGIC:
             return true; // hv_init() owns vGIC/PSCI initialization.
         case HV_AUTONOMOUS_STAGE_PCI_NVME:
+            runtime->setup.nvme_up = true; /* hv_nvme_init_backend() -> nvme_init() */
             return hv_pci_init(layout->pci_ecam, layout->pci_bar_window,
                                layout->nvme_vintid);
         case HV_AUTONOMOUS_STAGE_XHCI:
@@ -484,6 +476,28 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
     return false;
 }
 
+/* See hv_autonomous_fallback_plan(): undo NVMe, and reboot once hv_init()
+ * has run instead of handing a half-built hypervisor to the proxy. */
+static void runtime_failed(enum hv_autonomous_stage stage, struct hv_autonomous_status *status,
+                           void *opaque)
+{
+    struct hv_autonomous_runtime *runtime = opaque;
+    struct hv_autonomous_fallback plan = hv_autonomous_fallback_plan(&runtime->setup);
+
+    UNUSED(status);
+    if (plan.shutdown_nvme)
+        nvme_shutdown();
+    runtime->setup.nvme_up = false;
+    if (plan.reboot) {
+        printf("Standalone: stage %u failed after hv_init(); the hypervisor state cannot be "
+               "undone, rebooting (a host attached during the USB window gets the proxy)\n",
+               stage);
+        flush_and_reboot();
+    }
+    printf("Standalone: stage %u failed before hv_init(); falling back to the proxy\n", stage);
+    iodev_console_kick();
+}
+
 enum hv_autonomous_result hv_autonomous_prepare(const struct hv_autonomous_payload *payload,
                                                 struct hv_autonomous_status *status)
 {
@@ -493,6 +507,7 @@ enum hv_autonomous_result hv_autonomous_prepare(const struct hv_autonomous_paylo
             runtime_stage, runtime_stage, runtime_stage, runtime_stage, runtime_stage,
             runtime_stage,
         },
+        .failed = runtime_failed,
     };
     /* Golden snapshots, live capture and the published base state do not fit
      * safely in m1n1's early stack. Preparation is single-shot, so put the

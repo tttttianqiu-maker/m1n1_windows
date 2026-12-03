@@ -31,10 +31,27 @@ enum hv_autonomous_result hv_autonomous_prepare_with_ops(
         status->stage = stage;
         if (!callback || !callback(stage, payload, status, opaque)) {
             status->error = HV_AUTONOMOUS_RESULT_STAGE_FAILED;
+            if (ops->failed)
+                ops->failed(stage, status, opaque);
             return status->error;
         }
     }
 
     status->guest_running = true;
     return HV_AUTONOMOUS_RESULT_OK;
+}
+
+struct hv_autonomous_fallback hv_autonomous_fallback_plan(const struct hv_autonomous_setup *setup)
+{
+    struct hv_autonomous_fallback plan = {0};
+
+    if (!setup) {
+        /* Unknown state: assume the worst. */
+        plan.shutdown_nvme = true;
+        plan.reboot = true;
+        return plan;
+    }
+    plan.shutdown_nvme = setup->nvme_up;
+    plan.reboot = setup->hv_initialised;
+    return plan;
 }

@@ -16,6 +16,67 @@ pub enum AdtError {
 
 const ADT_ALIGN: usize = 4;
 const ADT_MAX_DEPTH: usize = 8;
+const ADT_PROP_HDR: usize = size_of::<[u8; 32]>() + size_of::<u32>();
+/// Bit 31 of a property's size marks a template; it is not part of the length
+/// (proxyclient m1n1/adt.py: `Bytes(this.size & 0x7fffffff)`).
+const ADT_PROP_LEN_MASK: u32 = 0x7fff_ffff;
+
+/// The tree an accessor works on.
+///
+/// Every exported adt_*() function takes the tree as its first argument, like
+/// libfdt. m1n1 passes either the global boot ADT (`adt`) or a copy of it,
+/// e.g. the guest ADT the standalone runtimes build at the layout's ADT
+/// address. Offsets are relative to `base`, and nothing outside
+/// `[base, base + adt_get_size())` is ever read or written: a copy must hold
+/// at least the boot ADT's devtree_size bytes.
+#[derive(Debug, Copy, Clone)]
+pub struct Tree {
+    base: usize,
+    end: usize,
+}
+
+impl Tree {
+    /// SAFETY: `dt` must point to at least adt_get_size() readable bytes.
+    unsafe fn from_c(dt: *const c_void) -> Result<Tree, AdtError> {
+        if dt.is_null() {
+            return Err(AdtError::BadOffset);
+        }
+        let base = dt as usize;
+        let size = unsafe { adt_get_size() } as usize;
+        match base.checked_add(size) {
+            Some(end) => Ok(Tree { base, end }),
+            None => Err(AdtError::BadOffset),
+        }
+    }
+
+    fn contains(&self, ptr: usize, len: usize) -> bool {
+        ptr >= self.base && ptr.checked_add(len).is_some_and(|e| e <= self.end)
+    }
+
+    /// Address of `offset`, which must be a valid (non-negative) offset into
+    /// the tree. Error codes passed back in as offsets are rejected here.
+    fn at(&self, offset: c_int) -> Result<usize, AdtError> {
+        if offset < 0 {
+            return Err(AdtError::BadOffset);
+        }
+        match self.base.checked_add(offset as usize) {
+            Some(p) if p < self.end => Ok(p),
+            _ => Err(AdtError::BadOffset),
+        }
+    }
+
+    fn offset_of(&self, ptr: *const u8) -> c_int {
+        (ptr as usize - self.base) as c_int
+    }
+
+    fn root(&self) -> Result<&'static ADTNode, AdtError> {
+        ADTNode::from_ptr(*self, self.base as *const ADTNode)
+    }
+
+    fn node(&self, offset: c_int) -> Result<&'static ADTNode, AdtError> {
+        ADTNode::from_ptr(*self, self.at(offset)? as *const ADTNode)
+    }
+}
 
 /// An ADT node consists of a header (the part described by the struct), packed
 /// key:value properties, and subnodes. Properties are always before subnodes
@@ -32,7 +93,8 @@ pub struct ADTNode {
 #[repr(C)]
 #[derive(Debug)]
 pub struct ADTProperty {
-    name: [c_char; 32],
+    // u8, not c_char: c_char is i8 on some hosts (tests/adt_rust_host.rs).
+    name: [u8; 32],
     size: u32,
     value: [u8],
 }
@@ -70,16 +132,6 @@ fn node_names_equal(a: &str, b: &str) -> bool {
     false
 }
 
-fn get_cells(src: &[u32]) -> u64 {
-    let mut val: u64 = 0;
-
-    src.iter()
-        .enumerate()
-        .for_each(|(i, &x)| val |= (x as u64) << (32 * i));
-
-    val
-}
-
 fn get_cells_u8(src: &[u8]) -> u64 {
     let mut val: u64 = 0;
 
@@ -98,19 +150,24 @@ fn get_cells_u8(src: &[u8]) -> u64 {
 /// array of these containers [(addr, size), (addr, size), ...]. The `i` argument
 /// is an index into this array.
 pub fn get_reg_container(
+    t: Tree,
     nodes: &[Option<&'static ADTNode>],
     pname: &str,
     i: i32,
 ) -> Result<(u64, u64), AdtError> {
-    let head = unsafe { ADTNode::from_ptr(adt as *const ADTNode)? };
+    let head = t.root()?;
 
     // Sanity check to make sure we have at least one node in the path
     if nodes[0].is_none() {
         return Err(AdtError::BadPath);
     }
 
-    if nodes[0].unwrap().as_ptr() == unsafe { adt as *const u8 } {
+    if nodes[0].unwrap().as_ptr() == head.as_ptr() {
         return Err(AdtError::BadOffset);
+    }
+
+    if i < 0 {
+        return Err(AdtError::BadValue);
     }
 
     let mut cursor: usize = nodes.len() - 1;
@@ -129,44 +186,33 @@ pub fn get_reg_container(
         }
     };
 
-    let mut addr_cells = parent.named_prop("#address-cells")?.u32()?;
+    let mut addr_cells = parent.named_prop(t, "#address-cells")?.u32()?;
 
-    let mut size_cells = parent.named_prop("#size-cells")?.u32()?;
+    let mut size_cells = parent.named_prop(t, "#size-cells")?.u32()?;
 
     if addr_cells < 1 || addr_cells > 2 || size_cells > 2 {
         return Err(AdtError::BadNCells);
     }
 
-    let reg = node.named_prop(pname)?;
+    let reg = node.named_prop(t, pname)?;
 
-    if reg.size == 0 {
+    if reg.len() == 0 {
         return Err(AdtError::NotFound);
     }
 
     // Check that the reg property is big enough to contain a reg
     // container at index i.
-    if reg.size < (i as u32 + 1) * (addr_cells + size_cells) * 4 {
+    let cells = (addr_cells + size_cells) as usize;
+    if reg.len() < (i as usize + 1) * cells * 4 {
         return Err(AdtError::BadValue);
     }
 
-    let addr_elems: &[u32];
-    let size_elems: &[u32];
+    let entry = &reg.value[(i as usize * cells * 4)..];
+    let (addr_bytes, rest) = entry.split_at(addr_cells as usize * 4);
+    let size_bytes = &rest[..size_cells as usize * 4];
 
-    // SAFETY: For a reg property, this pointer arithmetic is always true,
-    // as we check above that i is within bounds.
-    unsafe {
-        let aref_ptr: *const u32 =
-            (reg.value.as_ptr() as *const u32).add((i as u32 * (addr_cells + size_cells)) as usize);
-
-        let sref_ptr = aref_ptr.add((addr_cells) as usize);
-
-        addr_elems = core::slice::from_raw_parts(aref_ptr, addr_cells as usize);
-
-        size_elems = core::slice::from_raw_parts(sref_ptr, size_cells as usize);
-    }
-
-    let mut addr = get_cells(addr_elems);
-    let size = get_cells(size_elems);
+    let mut addr = get_cells_u8(addr_bytes);
+    let size = get_cells_u8(size_bytes);
 
     while parent.as_ptr() != head.as_ptr() {
         cursor -= 1;
@@ -179,18 +225,17 @@ pub fn get_reg_container(
             }
         };
 
-        let ranges = node.named_prop("ranges")?;
+        let ranges = node.named_prop(t, "ranges")?;
 
-        let paddr_cells = parent.named_prop("#address-cells")?.u32()?;
+        let paddr_cells = parent.named_prop(t, "#address-cells")?.u32()?;
 
         if paddr_cells < 1 || paddr_cells > 2 || size_cells > 2 {
             return Err(AdtError::BadNCells);
         }
 
         let entry_size = (4 * (paddr_cells + addr_cells + size_cells)) as usize;
-        let slice = unsafe { core::slice::from_raw_parts(ranges.value.as_ptr(), ranges.size as _) };
 
-        for range in slice.chunks_exact(entry_size) {
+        for range in ranges.value.chunks_exact(entry_size) {
             let (ca_ref, remainder) = range.split_at(4 * addr_cells as usize);
             let (pa_ref, cs_ref) = remainder.split_at(4 * paddr_cells as usize);
 
@@ -204,7 +249,7 @@ pub fn get_reg_container(
             }
         }
 
-        size_cells = parent.named_prop("#size-cells")?.u32()?;
+        size_cells = parent.named_prop(t, "#size-cells")?.u32()?;
 
         addr_cells = paddr_cells;
     }
@@ -215,10 +260,14 @@ pub fn get_reg_container(
 impl ADTNode {
     /// Check that the node pointed to is within the bounds of the ADT and
     /// has a valid property and child count
-    fn check(ptr: *const ADTNode) -> Result<(), AdtError> {
+    fn check(t: Tree, ptr: *const ADTNode) -> Result<(), AdtError> {
+        if !t.contains(ptr as usize, size_of::<ADTNode>()) {
+            return Err(AdtError::BadOffset);
+        }
+
+        // SAFETY: the header is inside the tree (checked above).
         unsafe {
-            if ptr as usize + size_of::<ADTNode>() > adt.add(adt_get_size() as usize) as usize
-                || (*ptr).property_count > 2048
+            if (*ptr).property_count > 2048
                 || (*ptr).property_count == 0
                 || (*ptr).child_count > 2048
             {
@@ -230,32 +279,27 @@ impl ADTNode {
     }
 
     /// Returns a static reference to the ADTNode at the given address
-    fn from_ptr(ptr: *const ADTNode) -> Result<&'static ADTNode, AdtError> {
+    fn from_ptr(t: Tree, ptr: *const ADTNode) -> Result<&'static ADTNode, AdtError> {
         check_ptr(ptr as usize)?;
+        ADTNode::check(t, ptr)?;
 
-        // SAFETY: The Rust API will only ever use this function to get the
-        // head of the ADT, which is given to us by iBoot and assumed valid.
-        // We use check_ptr() above to sanity-check any relocated offsets
-        // given to us by C code as best we can.
-        unsafe {
-            match ADTNode::check(ptr) {
-                Ok(()) => Ok(&*ptr),
-                Err(e) => Err(e),
-            }
-        }
+        // SAFETY: ADTNode::check() keeps the header inside the tree the caller
+        // handed us; the tree itself is given to us by iBoot (or is a copy of
+        // it) and assumed valid.
+        unsafe { Ok(&*ptr) }
     }
 
     /// Get a reference to a node at a specified path, tracing the path to the
     /// desired node
     pub fn from_path_trace(
+        t: Tree,
         path: &str,
         mut breadcrumbs: Option<&mut [Option<&'static ADTNode>]>,
     ) -> Result<&'static ADTNode, AdtError> {
-        let ptr: *const ADTNode = unsafe { adt as *const ADTNode };
         let mut p = path;
         let mut bc_idx: usize = 0;
 
-        let head = ADTNode::from_ptr(ptr)?;
+        let head = t.root()?;
         let mut n = head;
 
         while !p.is_empty() {
@@ -270,7 +314,7 @@ impl ADTNode {
                 None => (p, ""),
             };
 
-            match n.subnode_by_name(cursor) {
+            match n.subnode_by_name(t, cursor) {
                 Ok(sn) => {
                     n = sn;
                 }
@@ -299,129 +343,141 @@ impl ADTNode {
         }
 
         if let Some(b) = breadcrumbs.as_mut() {
-            b[bc_idx] = Some(head)
+            // The head terminates the trace; a path as deep as the trace
+            // buffer leaves no room for it (this used to panic).
+            if bc_idx < b.len() {
+                b[bc_idx] = Some(head)
+            } else {
+                return Err(AdtError::BadPath);
+            }
         }
 
         Ok(n)
     }
 
-    pub fn from_path(path: &str) -> Result<&'static ADTNode, AdtError> {
-        ADTNode::from_path_trace(path, None)
+    pub fn from_path(t: Tree, path: &str) -> Result<&'static ADTNode, AdtError> {
+        ADTNode::from_path_trace(t, path, None)
     }
 
     pub fn as_ptr(&self) -> *const u8 {
         self as *const ADTNode as *const u8
     }
 
-    pub fn first_property(&self) -> Result<&'static ADTProperty, AdtError> {
-        // SAFETY: We can never have a node that does not have at least one
-        // property, and that property is always at the byte immediately following
-        // the node header.
-        unsafe { ADTProperty::from_ptr(self.as_ptr().add(size_of::<ADTNode>()) as usize) }
+    fn first_property_addr(&self) -> usize {
+        // We can never have a node that does not have at least one property,
+        // and that property is always at the byte immediately following the
+        // node header.
+        self.as_ptr() as usize + size_of::<ADTNode>()
     }
 
-    pub fn first_property_mut(&self) -> Result<&'static mut ADTProperty, AdtError> {
-        // SAFETY: We know we are a valid node, and our header never changes size
-        unsafe { ADTProperty::from_ptr_mut(self.as_ptr().add(size_of::<ADTNode>()) as usize) }
+    pub fn first_property(&self, t: Tree) -> Result<&'static ADTProperty, AdtError> {
+        ADTProperty::from_ptr(t, self.first_property_addr())
+    }
+
+    pub fn first_property_mut(&self, t: Tree) -> Result<&'static mut ADTProperty, AdtError> {
+        ADTProperty::from_ptr_mut(t, self.first_property_addr())
     }
 
     /// Walk the properties at the top of the curret node's memory to arrive at
     /// the node immediately following it. This could be a child node or a sibling.
     /// Use the relevant wrappers for additional safety.
-    fn next_node(&self) -> Result<&'static ADTNode, AdtError> {
-        let mut p = self.first_property()?;
+    fn next_node(&self, t: Tree) -> Result<&'static ADTNode, AdtError> {
+        let mut p = self.first_property(t)?;
 
         // We already have the first property
         for _ in 0..self.property_count - 1 {
-            p = p.next_property()?;
+            p = p.next_property(t)?;
         }
 
-        // SAFETY: We will only ever reach this code when we can guarantee that
-        // p is a reference to the very last property of the node, meaning that
-        // the next byte after it must be a node.
-        unsafe {
-            ADTNode::from_ptr(
-                p.as_ptr()
-                    .add(size_of::<[c_char; 32]>())
-                    .add(size_of::<u32>())
-                    .add((p.size as usize + (ADT_ALIGN - 1)) & !(ADT_ALIGN - 1))
-                    as *const ADTNode,
-            )
-        }
+        // p is the very last property of the node, so the next byte after it
+        // must be a node; ADTNode::from_ptr() checks it.
+        ADTNode::from_ptr(t, p.end_addr() as *const ADTNode)
     }
 
     /// Walk the properties at the top of the curret node's memory to arrive at
     /// the first child node of the current node
-    pub fn first_child(&self) -> Result<&'static ADTNode, AdtError> {
+    pub fn first_child(&self, t: Tree) -> Result<&'static ADTNode, AdtError> {
         if self.child_count < 1 {
             return Err(AdtError::NotFound);
         }
 
-        self.next_node()
+        self.next_node(t)
     }
 
     /// Searches the node for a property with the given name, and returns it if
     /// found.
-    pub fn named_prop(&self, name: &str) -> Result<&'static ADTProperty, AdtError> {
-        let mut p = self.first_property()?;
+    pub fn named_prop(&self, t: Tree, name: &str) -> Result<&'static ADTProperty, AdtError> {
+        let mut p = self.first_property(t)?;
 
-        for _ in 0..self.property_count {
+        for i in 0..self.property_count {
             if p.name() == name {
                 return Ok(p);
             }
-            p = p.next_property()?;
+            // Do not step past the last property: what follows is a node.
+            if i + 1 < self.property_count {
+                p = p.next_property(t)?;
+            }
         }
         Err(AdtError::NotFound)
     }
 
-    pub fn name(&self) -> Result<&str, AdtError> {
-        self.named_prop("name")?.str()
+    pub fn name(&self, t: Tree) -> Result<&str, AdtError> {
+        self.named_prop(t, "name")?.str()
     }
 
     /// Searches the node for a property with the given name, and returns a mutable
     /// reference to it if found.
-    pub fn named_prop_mut(&self, name: &str) -> Result<&'static mut ADTProperty, AdtError> {
-        let mut p = self.first_property_mut()?;
+    pub fn named_prop_mut(
+        &self,
+        t: Tree,
+        name: &str,
+    ) -> Result<&'static mut ADTProperty, AdtError> {
+        let mut p = self.first_property_mut(t)?;
 
-        for _ in 0..self.property_count {
+        for i in 0..self.property_count {
             if p.name() == name {
                 return Ok(p);
             }
-            p = p.next_property_mut()?;
+            if i + 1 < self.property_count {
+                p = p.next_property_mut(t)?;
+            }
         }
         Err(AdtError::NotFound)
     }
 
     /// Returns a reference to the current node's closest sibling
-    pub fn next_sibling(&self) -> Result<&'static ADTNode, AdtError> {
+    pub fn next_sibling(&self, t: Tree) -> Result<&'static ADTNode, AdtError> {
         if self.child_count < 1 {
-            return self.next_node();
+            return self.next_node(t);
         }
 
-        let mut c = self.first_child()?;
+        let mut c = self.first_child(t)?;
 
         for _ in 0..self.child_count {
-            c = c.next_sibling()?;
+            c = c.next_sibling(t)?;
         }
         Ok(c)
     }
 
     /// Walks the node's subnodes and searches for one with the specified name
-    pub fn subnode_by_name(&self, name: &str) -> Result<&'static ADTNode, AdtError> {
-        let mut c = self.first_child()?;
+    pub fn subnode_by_name(&self, t: Tree, name: &str) -> Result<&'static ADTNode, AdtError> {
+        let mut c = self.first_child(t)?;
 
-        for _ in 0..self.child_count {
-            let prop = c.named_prop("name")?;
+        for i in 0..self.child_count {
+            let prop = c.named_prop(t, "name")?;
             if node_names_equal(prop.str()?, name) {
                 return Ok(c);
             }
-            c = c.next_sibling()?;
+            // Do not step past the last child: it may end the tree.
+            if i + 1 < self.child_count {
+                c = c.next_sibling(t)?;
+            }
         }
         Err(AdtError::NotFound)
     }
 
-    pub fn is_compatible(&self, compatible: &str) -> Result<bool, AdtError> {
-        Ok(self.named_prop("compatible")?.str()?.contains(compatible))
+    pub fn is_compatible(&self, t: Tree, compatible: &str) -> Result<bool, AdtError> {
+        Ok(self.named_prop(t, "compatible")?.str()?.contains(compatible))
     }
 }
 
@@ -429,99 +485,78 @@ impl ADTProperty {
     /// Create a Rust fat pointer to the ADTProperty at ptr.
     ///
     /// We need to do this manually since we do not know the size of
-    /// ADTProperty.value beforehand.
-    fn fat_ptr(ptr: *const u8) -> *mut ADTProperty {
-        // SAFETY: This function is only ever called when we can guarantee that
-        // ptr points to a valid ADTProperty.
-        unsafe {
-            let sp: *const [u8] = core::slice::from_raw_parts(
-                ptr,
-                // Size of name, size of size, size of value
-                size_of::<[char; 32]>() + size_of::<u32>() + *(ptr.add(32)) as usize,
-            );
-
-            sp as *mut ADTProperty
-        }
+    /// ADTProperty.value beforehand. The slice metadata of a struct with a
+    /// trailing [u8] is the length of that trailing slice, i.e. the value
+    /// length. Dereferencing the result is only sound once
+    /// ADTProperty::check() has accepted ptr.
+    fn fat_ptr(ptr: *const u8, len: usize) -> *mut ADTProperty {
+        let sp: *const [u8] = core::ptr::slice_from_raw_parts(ptr, len);
+        sp as *mut ADTProperty
     }
 
-    /// Check that our property is no bigger than 1 MB
-    fn check(ptr: *const ADTProperty) -> Result<(), AdtError> {
-        if ptr.is_null() {
+    /// Check that the property header and its value lie inside the tree and
+    /// that the property is no bigger than 1 MB. Returns the value length.
+    fn check(t: Tree, ptr: usize) -> Result<usize, AdtError> {
+        if !t.contains(ptr, ADT_PROP_HDR) {
             return Err(AdtError::BadOffset);
         }
 
-        unsafe {
-            if (*ptr).size & 0x7ff00000 != 0 {
-                Err(AdtError::BadOffset)
-            } else {
-                Ok(())
-            }
+        // SAFETY: the header is inside the tree (checked above).
+        let size = unsafe { core::ptr::read_unaligned((ptr + 32) as *const u32) };
+        let len = size & ADT_PROP_LEN_MASK;
+        if len & 0x7ff00000 != 0 || !t.contains(ptr + ADT_PROP_HDR, len as usize) {
+            return Err(AdtError::BadOffset);
         }
+        Ok(len as usize)
     }
 
     /// Returns a static reference to the ADTProperty at the given address
-    fn from_ptr(ptr: usize) -> Result<&'static ADTProperty, AdtError> {
+    fn from_ptr(t: Tree, ptr: usize) -> Result<&'static ADTProperty, AdtError> {
         check_ptr(ptr)?;
+        let len = ADTProperty::check(t, ptr)?;
 
-        // SAFETY: By the time we reach this code, we can be certain that ptr
-        // points to an ADTProperty. This function is only used for FFI, and
-        // the pointer passed to it is a priori valid as we are simply recreating
-        // a pointer we would have calculated and passed to the foreign side
-        // as an offset relative to the ADT head.
-        unsafe {
-            let prop = ADTProperty::fat_ptr(ptr as *const u8);
-            match ADTProperty::check(prop) {
-                Ok(()) => Ok(&*prop),
-                Err(e) => Err(e),
-            }
-        }
+        // SAFETY: ADTProperty::check() keeps the header and the value inside
+        // the tree.
+        unsafe { Ok(&*ADTProperty::fat_ptr(ptr as *const u8, len)) }
     }
 
-    fn from_ptr_mut(ptr: usize) -> Result<&'static mut ADTProperty, AdtError> {
+    fn from_ptr_mut(t: Tree, ptr: usize) -> Result<&'static mut ADTProperty, AdtError> {
         check_ptr(ptr)?;
+        let len = ADTProperty::check(t, ptr)?;
 
         // SAFETY: Refer to the immutable function
-        unsafe {
-            let prop = ADTProperty::fat_ptr(ptr as *const u8);
-            match ADTProperty::check(prop) {
-                Ok(()) => Ok(&mut *prop),
-                Err(e) => Err(e),
-            }
-        }
+        unsafe { Ok(&mut *ADTProperty::fat_ptr(ptr as *const u8, len)) }
     }
 
     pub fn as_ptr(&self) -> *const u8 {
         self as *const ADTProperty as *const u8
     }
 
-    pub fn next_property(&self) -> Result<&'static ADTProperty, AdtError> {
-        // SAFETY: We know we are a valid property, and if the calculated pointer
-        // does not also point to one, ADTProperty::from_ptr() will catch it.
-        let ptr: usize = unsafe {
-            self.as_ptr()
-                .add(size_of::<[c_char; 32]>())
-                .add(size_of::<u32>())
-                .add((self.size as usize + (ADT_ALIGN - 1)) & !(ADT_ALIGN - 1)) as usize
-        };
-        ADTProperty::from_ptr(ptr)
+    /// Value length in bytes (the template flag masked off).
+    pub fn len(&self) -> usize {
+        self.value.len()
     }
 
-    pub fn next_property_mut(&self) -> Result<&'static mut ADTProperty, AdtError> {
-        // SAFETY: We know we are a valid property
-        let ptr: usize = unsafe {
-            self.as_ptr()
-                .add(32)
-                .add(4)
-                .add((self.size as usize + (ADT_ALIGN - 1)) & !(ADT_ALIGN - 1)) as usize
-        };
-        ADTProperty::from_ptr_mut(ptr)
+    /// Address of the byte after this property's padded value.
+    fn end_addr(&self) -> usize {
+        self.as_ptr() as usize + ADT_PROP_HDR + ((self.len() + (ADT_ALIGN - 1)) & !(ADT_ALIGN - 1))
+    }
+
+    pub fn next_property(&self, t: Tree) -> Result<&'static ADTProperty, AdtError> {
+        // If the calculated address does not point to a property inside the
+        // tree, ADTProperty::from_ptr() will catch it.
+        ADTProperty::from_ptr(t, self.end_addr())
+    }
+
+    pub fn next_property_mut(&self, t: Tree) -> Result<&'static mut ADTProperty, AdtError> {
+        ADTProperty::from_ptr_mut(t, self.end_addr())
     }
 
     pub fn name(&self) -> &str {
-        CStr::from_bytes_until_nul(&self.name)
-            .unwrap()
-            .to_str()
-            .unwrap()
+        match CStr::from_bytes_until_nul(&self.name) {
+            Ok(cs) => cs.to_str().unwrap_or(""),
+            Err(_) => "",
+        }
     }
 
     pub fn str(&self) -> Result<&str, AdtError> {
@@ -535,35 +570,33 @@ impl ADTProperty {
     }
 
     pub fn set(&mut self, val: &[u8]) -> Result<usize, AdtError> {
-        if val.len() != self.size as usize {
+        if val.len() != self.len() {
             return Err(AdtError::BadLength);
         }
 
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                val.as_ptr(),
-                self.value.as_mut_ptr(),
-                self.size as usize,
-            );
-        }
-
-        Ok(self.size as usize)
+        self.value.copy_from_slice(val);
+        Ok(self.len())
     }
 
-    /// Copy an ADTProperty's value to a preallocated buffer
-    pub fn copy_raw(&self, ptr: usize) -> Result<usize, AdtError> {
-        // SAFETY: Callers are reponsible for allocating self.size bytes at ptr,
+    /// Copy an ADTProperty's value to a preallocated buffer of exactly
+    /// `len` bytes. Nothing is written unless the value is exactly that long.
+    pub fn copy_raw(&self, ptr: usize, len: usize) -> Result<usize, AdtError> {
+        if len != self.len() {
+            return Err(AdtError::BadLength);
+        }
+
+        // SAFETY: Callers are reponsible for allocating len bytes at ptr,
         // and we never reach this code if we aren't already certain that we are
         // a valid property
         unsafe {
-            core::ptr::copy_nonoverlapping(self.value.as_ptr(), ptr as *mut u8, self.size as usize);
+            core::ptr::copy_nonoverlapping(self.value.as_ptr(), ptr as *mut u8, len);
         }
 
-        Ok(self.size as usize)
+        Ok(len)
     }
 
     pub fn u32(&self) -> Result<u32, AdtError> {
-        if self.size != 4 {
+        if self.len() != 4 {
             return Err(AdtError::BadLength);
         }
 
@@ -571,335 +604,320 @@ impl ADTProperty {
     }
 }
 
-extern "C" {
-    static adt: *const c_void; // Global, immutable
-}
-
 unsafe extern "C" {
     unsafe fn adt_get_size() -> c_uint;
 }
 
+/// Run `f` on the tree at `dt`, mapping errors to their (negative) codes.
+unsafe fn with_tree<F: FnOnce(Tree) -> Result<c_int, AdtError>>(dt: *const c_void, f: F) -> c_int {
+    match unsafe { Tree::from_c(dt) }.and_then(f) {
+        Ok(v) => v,
+        Err(e) => e as c_int,
+    }
+}
+
+/// Run `f` on the tree at `dt`; null on any error.
+unsafe fn with_tree_ptr<F: FnOnce(Tree) -> Result<*const c_void, AdtError>>(
+    dt: *const c_void,
+    f: F,
+) -> *const c_void {
+    match unsafe { Tree::from_c(dt) }.and_then(f) {
+        Ok(v) => v,
+        Err(_) => core::ptr::null(),
+    }
+}
+
+unsafe fn c_str<'a>(s: *const c_char) -> Result<&'a str, AdtError> {
+    if s.is_null() {
+        return Err(AdtError::BadValue);
+    }
+    unsafe { CStr::from_ptr(s) }
+        .to_str()
+        .map_err(|_| AdtError::BadValue)
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn adt_check_header(_dt: *const c_void) -> c_int {
+pub unsafe extern "C" fn adt_check_header(dt: *const c_void) -> c_int {
+    unsafe { with_tree(dt, |t| t.root().map(|_| 0)) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn adt_first_property_offset(dt: *const c_void, offset: c_int) -> c_int {
     unsafe {
-        match ADTNode::from_ptr(adt as *const ADTNode) {
-            Ok(_) => 0,
-            Err(e) => e as c_int,
-        }
+        with_tree(dt, |t| {
+            Ok(t.offset_of(t.node(offset)?.first_property(t)?.as_ptr()))
+        })
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn adt_first_property_offset(_dt: *const c_void, offset: c_int) -> c_int {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
+pub unsafe extern "C" fn adt_first_child_offset(dt: *const c_void, offset: c_int) -> c_int {
+    unsafe { with_tree(dt, |t| Ok(t.offset_of(t.node(offset)?.first_child(t)?.as_ptr()))) }
+}
 
-    let p: *const u8 = ADTNode::from_ptr(ptr)
-        .unwrap()
-        .first_property()
-        .unwrap()
-        .as_ptr();
+/// ADT_FOREACH_CHILD() also calls this on the last child and discards the
+/// result, so an error code is returned (not a panic) when no valid node
+/// follows.
+#[no_mangle]
+pub unsafe extern "C" fn adt_next_sibling_offset(dt: *const c_void, offset: c_int) -> c_int {
+    unsafe { with_tree(dt, |t| Ok(t.offset_of(t.node(offset)?.next_sibling(t)?.as_ptr()))) }
+}
 
-    unsafe { p.sub(adt as usize) as c_int }
+/// 0 for an invalid node, so ADT_FOREACH_CHILD() never iterates over one.
+#[no_mangle]
+pub unsafe extern "C" fn adt_get_child_count(dt: *const c_void, offset: c_int) -> c_int {
+    match unsafe { Tree::from_c(dt) }.and_then(|t| t.node(offset)) {
+        Ok(n) => n.child_count as c_int,
+        Err(_) => 0,
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn adt_first_child_offset(_dt: *const c_void, offset: c_int) -> c_int {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    let n = ADTNode::from_ptr(ptr).unwrap();
-    unsafe { n.first_child().unwrap().as_ptr().sub(adt as usize) as c_int }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn adt_next_sibling_offset(_dt: *const c_void, offset: c_int) -> c_int {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    let n = ADTNode::from_ptr(ptr).unwrap();
-    unsafe { n.next_sibling().unwrap().as_ptr().sub(adt as usize) as c_int }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn adt_get_child_count(_dt: *const c_void, offset: c_int) -> c_int {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    ADTNode::from_ptr(ptr).unwrap().child_count as c_int
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn adt_get_property_count(_dt: *const c_void, offset: c_int) -> c_int {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    ADTNode::from_ptr(ptr).unwrap().property_count as c_int
+pub unsafe extern "C" fn adt_get_property_count(dt: *const c_void, offset: c_int) -> c_int {
+    match unsafe { Tree::from_c(dt) }.and_then(|t| t.node(offset)) {
+        Ok(n) => n.property_count as c_int,
+        Err(_) => 0,
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_get_property_by_offset(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
 ) -> *const c_void {
-    let ptr: usize = unsafe { adt.add(offset as usize) as usize };
-    match ADTProperty::from_ptr(ptr) {
-        Ok(p) => p as *const ADTProperty as *const c_void,
-        Err(_) => core::ptr::null(),
+    unsafe {
+        with_tree_ptr(dt, |t| {
+            Ok(ADTProperty::from_ptr(t, t.at(offset)?)?.as_ptr() as *const c_void)
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_get_property(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     name: *const c_char,
 ) -> *const c_void {
-    let strname: &str = unsafe { CStr::from_ptr(name).to_str().unwrap() };
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    let n = ADTNode::from_ptr(ptr).unwrap();
-
-    match n.named_prop(strname) {
-        Ok(p) => p.as_ptr() as *const c_void,
-        Err(_) => core::ptr::null(),
+    unsafe {
+        with_tree_ptr(dt, |t| {
+            let strname = c_str(name)?;
+            Ok(t.node(offset)?.named_prop(t, strname)?.as_ptr() as *const c_void)
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_getprop(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     name: *const c_char,
     lenp: *mut c_uint,
 ) -> *const c_void {
-    let strname: &str = unsafe { CStr::from_ptr(name).to_str().unwrap() };
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
+    unsafe {
+        with_tree_ptr(dt, |t| {
+            let strname = c_str(name)?;
+            let p = t.node(offset)?.named_prop(t, strname)?;
 
-    let p = match ADTNode::from_ptr(ptr).unwrap().named_prop(strname) {
-        Ok(prop) => prop,
-        Err(_) => return core::ptr::null(),
-    };
+            if !lenp.is_null() {
+                *lenp = p.len() as u32;
+            }
 
-    if !lenp.is_null() {
-        unsafe { *lenp = p.size as u32 }
+            Ok(p.value.as_ptr() as *const c_void)
+        })
     }
-
-    p.value.as_ptr() as *const c_void
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_getprop_by_offset(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     namep: *mut *const c_char,
     lenp: *mut c_uint,
 ) -> *const c_void {
-    let ptr: usize = unsafe { adt.add(offset as usize) as usize };
-    let p = match ADTProperty::from_ptr(ptr) {
-        Ok(prop) => prop,
-        Err(_) => return core::ptr::null(),
-    };
+    unsafe {
+        with_tree_ptr(dt, |t| {
+            let p = ADTProperty::from_ptr(t, t.at(offset)?)?;
 
-    if !namep.is_null() {
-        unsafe { *namep = p.name.as_ptr() }
+            if !namep.is_null() {
+                *namep = p.name.as_ptr() as *const c_char;
+            }
+
+            if !lenp.is_null() {
+                *lenp = p.len() as u32;
+            }
+
+            Ok(p.value.as_ptr() as *const c_void)
+        })
     }
-
-    if !lenp.is_null() {
-        unsafe { *lenp = p.size as u32 }
-    }
-
-    p.value.as_ptr() as *const c_void
 }
 
+/// Overwrites an existing property of exactly `len` bytes in the tree at `dt`
+/// (the boot ADT or a writable copy of it, e.g. a guest ADT).
 #[no_mangle]
 pub unsafe extern "C" fn adt_setprop(
-    _dt: *const c_void,
+    dt: *mut c_void,
     offset: c_int,
     name: *const c_char,
     val: *const c_void,
-    len: *const c_size_t,
+    len: c_size_t,
 ) -> c_int {
-    let buf: &[u8];
-    let strname: &str;
-    let ptr: *const ADTNode;
     unsafe {
-        buf = core::slice::from_raw_parts(val as *const u8, len as usize);
-        strname = CStr::from_ptr(name).to_str().unwrap();
-        ptr = adt.add(offset as usize) as *const ADTNode;
-    };
-
-    let n = match ADTNode::from_ptr(ptr) {
-        Ok(node) => node,
-        Err(e) => return e as c_int,
-    };
-
-    let p = match n.named_prop_mut(strname) {
-        Ok(prop) => prop,
-        Err(e) => return e as c_int,
-    };
-
-    match p.set(buf) {
-        Ok(sz) => sz.try_into().unwrap(),
-        Err(e) => e as c_int,
+        with_tree(dt, |t| {
+            let strname = c_str(name)?;
+            if val.is_null() && len != 0 {
+                return Err(AdtError::BadValue);
+            }
+            let p = t.node(offset)?.named_prop_mut(t, strname)?;
+            if len != p.len() {
+                return Err(AdtError::BadLength);
+            }
+            let buf: &[u8] = if len == 0 {
+                &[]
+            } else {
+                core::slice::from_raw_parts(val as *const u8, len)
+            };
+            Ok(p.set(buf)? as c_int)
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_subnode_offset(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     name: *const c_char,
 ) -> c_int {
-    let strname: &str = unsafe { CStr::from_ptr(name).to_str().unwrap() };
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-
-    let n = match ADTNode::from_ptr(ptr) {
-        Ok(node) => node,
-        Err(e) => return e as c_int,
-    };
-
-    match n.subnode_by_name(strname) {
-        Ok(s) => unsafe { s.as_ptr().sub(adt as usize) as c_int },
-        Err(e) => e as c_int,
+    unsafe {
+        with_tree(dt, |t| {
+            let strname = c_str(name)?;
+            Ok(t.offset_of(t.node(offset)?.subnode_by_name(t, strname)?.as_ptr()))
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_is_compatible(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     compat: *const c_char,
 ) -> bool {
-    let strcompat: &str = unsafe { CStr::from_ptr(compat).to_str().unwrap() };
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
     // A node without a "compatible" property is simply not compatible, as in the
     // C implementation. Panicking here aborted the T8122 HPM walk over /arm-io
     // (EXP-20261106-017).
-    ADTNode::from_ptr(ptr)
-        .unwrap()
-        .is_compatible(strcompat)
-        .unwrap_or(false)
+    unsafe {
+        with_tree(dt, |t| {
+            let strcompat = c_str(compat)?;
+            Ok(t.node(offset)?.is_compatible(t, strcompat)? as c_int)
+        }) == 1
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn adt_get_name(_dt: *const c_void, offset: c_int) -> *const c_char {
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-    ADTNode::from_ptr(ptr).unwrap().name().unwrap().as_ptr() as *const c_char
+pub unsafe extern "C" fn adt_get_name(dt: *const c_void, offset: c_int) -> *const c_char {
+    unsafe {
+        with_tree_ptr(dt, |t| Ok(t.node(offset)?.name(t)?.as_ptr() as *const c_void))
+            as *const c_char
+    }
 }
 
+/// Copies a property of exactly `len` bytes to `out`. A property of any
+/// other length is an error and nothing is written (the C implementation
+/// checked the length before its memcpy; the Rust port copied the whole
+/// value first and so overran a smaller `out`).
 #[no_mangle]
 pub unsafe extern "C" fn adt_getprop_copy(
-    _dt: *const c_void,
+    dt: *const c_void,
     offset: c_int,
     name: *const c_char,
     out: *mut c_void,
     len: c_size_t,
 ) -> c_int {
-    let strname: &str = unsafe { CStr::from_ptr(name).to_str().unwrap() };
-    let ptr: *const ADTNode = unsafe { adt.add(offset as usize) as *const ADTNode };
-
-    let n = match ADTNode::from_ptr(ptr) {
-        Ok(node) => node,
-        Err(e) => return e as c_int,
-    };
-
-    let p = match n.named_prop(strname) {
-        Ok(prop) => prop,
-        Err(e) => return e as c_int,
-    };
-
-    match p.copy_raw(out as usize) {
-        Ok(l) => {
-            if l != len {
-                return AdtError::BadLength as c_int;
-            } else {
-                return len as c_int;
+    unsafe {
+        with_tree(dt, |t| {
+            let strname = c_str(name)?;
+            let p = t.node(offset)?.named_prop(t, strname)?;
+            if out.is_null() && len != 0 {
+                return Err(AdtError::BadValue);
             }
-        }
-        Err(e) => e as c_int,
+            Ok(p.copy_raw(out as usize, len)? as c_int)
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_path_offset_trace(
-    _dt: *const c_void,
+    dt: *const c_void,
     path: *const c_char,
     offsets: *mut i32,
 ) -> c_int {
-    let strpath: &str = unsafe { CStr::from_ptr(path).to_str().unwrap() };
+    unsafe {
+        with_tree(dt, |t| {
+            let strpath = c_str(path)?;
 
-    // We don't know how deep the path will be, but we do know that it can't be
-    // deeper than 8 nodes
-    let mut refs: [Option<&'static ADTNode>; ADT_MAX_DEPTH] = [None; ADT_MAX_DEPTH];
+            // We don't know how deep the path will be, but we do know that it
+            // can't be deeper than 8 nodes
+            let mut refs: [Option<&'static ADTNode>; ADT_MAX_DEPTH] = [None; ADT_MAX_DEPTH];
 
-    match ADTNode::from_path_trace(strpath, Some(&mut refs)) {
-        Ok(n) => {
+            let n = ADTNode::from_path_trace(t, strpath, Some(&mut refs))?;
             if !offsets.is_null() {
                 for (i, &r) in refs.iter().enumerate() {
-                    if r.is_some() {
-                        unsafe {
-                            *offsets.add(i) =
-                                (r.unwrap().as_ptr() as *const u8).sub(adt as usize) as i32;
-                        }
+                    if let Some(r) = r {
+                        *offsets.add(i) = t.offset_of(r.as_ptr());
                     }
                 }
             }
-            unsafe { n.as_ptr().sub(adt as usize) as c_int }
-        }
-        Err(e) => e as c_int,
+            Ok(t.offset_of(n.as_ptr()))
+        })
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn adt_path_offset(_dt: *const c_void, path: *const c_char) -> c_int {
-    let strpath: &str = unsafe { CStr::from_ptr(path).to_str().unwrap() };
-
-    match ADTNode::from_path(strpath) {
-        Ok(n) => unsafe { n.as_ptr().sub(adt as usize) as c_int },
-        Err(e) => e as c_int,
+pub unsafe extern "C" fn adt_path_offset(dt: *const c_void, path: *const c_char) -> c_int {
+    unsafe {
+        with_tree(dt, |t| {
+            let strpath = c_str(path)?;
+            Ok(t.offset_of(ADTNode::from_path(t, strpath)?.as_ptr()))
+        })
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn adt_get_reg(
-    _dt: *const c_void,
+    dt: *const c_void,
     offsets: *mut i32,
     prop: *const c_char,
     i: c_int,
     paddr: *mut u64,
     psize: *mut u64,
 ) -> c_int {
-    let strname: &str = unsafe { CStr::from_ptr(prop).to_str().unwrap() };
-    let o: &[i32];
-    let mut n_offs: usize = 0;
-    let mut refs: [Option<&'static ADTNode>; ADT_MAX_DEPTH] = [None; ADT_MAX_DEPTH];
-
     unsafe {
-        // Unlike adt_path_offset_trace(), we need to know
-        // the exact number of nodes in the path.
-        if *offsets == 0 {
-            return AdtError::BadOffset as c_int;
-        }
+        with_tree(dt, |t| {
+            let strname = c_str(prop)?;
+            let mut n_offs: usize = 0;
+            let mut refs: [Option<&'static ADTNode>; ADT_MAX_DEPTH] = [None; ADT_MAX_DEPTH];
 
-        while *offsets.add(n_offs) != 0 {
-            n_offs += 1;
-        }
+            if offsets.is_null() || *offsets == 0 {
+                return Err(AdtError::BadOffset);
+            }
 
-        o = core::slice::from_raw_parts_mut(offsets, n_offs);
-        for (i, &offset) in o.iter().enumerate() {
-            refs[i] = Some(ADTNode::from_ptr(adt.add(offset as usize) as *const ADTNode).unwrap());
-        }
-    }
+            // Unlike adt_path_offset_trace(), we need to know the exact
+            // number of nodes in the path (a trace ends with the root, 0).
+            while *offsets.add(n_offs) != 0 {
+                if n_offs == ADT_MAX_DEPTH {
+                    return Err(AdtError::BadPath);
+                }
+                refs[n_offs] = Some(t.node(*offsets.add(n_offs))?);
+                n_offs += 1;
+            }
 
-    match get_reg_container(&refs, strname, i) {
-        Ok((a, s)) => {
+            let (a, s) = get_reg_container(t, &refs, strname, i)?;
             if !paddr.is_null() {
-                unsafe {
-                    *paddr = a;
-                }
+                *paddr = a;
             }
-
             if !psize.is_null() {
-                unsafe {
-                    *psize = s;
-                }
+                *psize = s;
             }
-
-            return 0;
-        }
-        Err(e) => {
-            return e as c_int;
-        }
+            Ok(0)
+        })
     }
 }

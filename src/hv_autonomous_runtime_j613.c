@@ -82,6 +82,7 @@ struct j613_runtime {
     size_t mt_fw_size;
     iodev_id_t vuart_iodev;
     int usb_debug_index;
+    struct hv_autonomous_setup setup;
 };
 
 static const struct hv_autonomous_layout *const layout = &J613_AUTONOMOUS_LAYOUT;
@@ -258,8 +259,8 @@ static bool prepare_boot_data(struct j613_runtime *rt, struct hv_autonomous_stat
     if (preoslog[1])
         memcpy((void *)rt->guest_layout.preoslog_base, (void *)preoslog[0], preoslog[1]);
 
-    /* The guest copy is edited with hv_adt_edit (rust adt_setprop() would
-     * edit the host ADT, see hv_adt_edit.h). */
+    /* The guest copy is edited with hv_adt_edit: these edits add, grow and
+     * delete, which adt_setprop() cannot (see hv_adt_edit.h). */
     struct hv_j613_adt_plan plan = {
         .trust_cache = {rt->guest_layout.trust_cache_base, trust_cache[1]},
         .sepfw = {rt->guest_layout.sepfw_base, sepfw[1]},
@@ -366,6 +367,7 @@ static bool map_stage2(struct j613_runtime *rt)
     J613_LOG("guest RAM: %lu carveouts known, %lu identity ranges\n", (u64)carveout_count,
              (u64)ram_count);
 
+    rt->setup.hv_initialised = true; /* from here on, no in-place proxy */
     if (!hv_init())
         return false;
     hv_prepare_guest_cpu_state();
@@ -513,6 +515,7 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
         J613_LOG("NVMe init failed: standalone is off\n");
         return false;
     }
+    rt->setup.nvme_up = true;
     if (!read_switches(rt)) {
         save_log(rt, "after VALIDATE (standalone off), before the proxy fallback");
         nvme_shutdown();
@@ -623,6 +626,30 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
     return false;
 }
 
+/* See hv_autonomous_fallback_plan(): before hv_init() undo NVMe and the
+ * trackpad firmware copy and fall back to the proxy; after it, reboot. */
+static void runtime_failed(enum hv_autonomous_stage stage, struct hv_autonomous_status *status,
+                           void *opaque)
+{
+    struct j613_runtime *rt = opaque;
+    struct hv_autonomous_fallback plan = hv_autonomous_fallback_plan(&rt->setup);
+
+    UNUSED(status);
+    if (plan.shutdown_nvme)
+        nvme_shutdown();
+    rt->setup.nvme_up = false;
+    if (plan.reboot) {
+        J613_LOG("stage %u failed after hv_init(): the hypervisor state cannot be undone, "
+                 "rebooting (a host attached during the USB window gets the proxy)\n",
+                 stage);
+        flush_and_reboot();
+    }
+    free(rt->mt_fw);
+    rt->mt_fw = NULL;
+    rt->mt_fw_size = 0;
+    J613_LOG("stage %u failed before hv_init(): falling back to the proxy\n", stage);
+}
+
 enum hv_autonomous_result hv_autonomous_prepare_j613(const struct hv_autonomous_payload *payload,
                                                      struct hv_autonomous_status *status)
 {
@@ -632,6 +659,7 @@ enum hv_autonomous_result hv_autonomous_prepare_j613(const struct hv_autonomous_
             runtime_stage, runtime_stage, runtime_stage, runtime_stage, runtime_stage,
             runtime_stage,
         },
+        .failed = runtime_failed,
     };
     static struct j613_runtime runtime;
     enum hv_autonomous_result result;
