@@ -62,6 +62,19 @@ static void test_config(void)
            c.wifi == HV_J613_WIFI_OFF);
     assert(!parse("wifi=\n", &c) && !parse("wifi=ON\n", &c) && !parse("wifi=join\n", &c));
 
+    /* log=esp|off: default esp, nothing else accepted. */
+    hv_j613_config_defaults(&c);
+    assert(c.log_esp);
+    assert(parse("standalone=on\n", &c) && c.log_esp);
+    assert(parse("log=off\n", &c) && !c.log_esp && c.unknown_keys == 0);
+    assert(parse(" log = esp # default\n", &c) && c.log_esp);
+    assert(!parse("log=on\n", &c) && c.error_line == 1 && c.log_esp);
+    assert(!parse("log=ESP\n", &c));
+    assert(!parse("log=\n", &c));
+    assert(!parse("log=off\nstandalone=on\nlog=usb\n", &c) && c.error_line == 3);
+    /* An invalid file reports the defaults, log included. */
+    assert(c.log_esp && !c.standalone);
+
     /* Invalid values or lines: whole file invalid, defaults (standalone off). */
     assert(!parse("standalone=on\nkbdlight=9\n", &c) && !c.standalone && c.error_line == 2);
     assert(!parse("standalone=maybe\n", &c) && !c.standalone && c.error_line == 1);

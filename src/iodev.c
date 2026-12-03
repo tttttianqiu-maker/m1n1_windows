@@ -185,6 +185,10 @@ int in_iodev = 0;
 
 static DECLARE_SPINLOCK(console_lock);
 
+/* Optional copy of every console write (hv_j613_log.c RAM ring). Called with
+ * console_lock held when the MMU is on; it must not print. */
+static void (*console_tap)(const void *buf, size_t length);
+
 static ssize_t iodev_console_try_write(iodev_id_t id, const void *buf, size_t length)
 {
     if (iodevs[id]->ops->queue && iodevs[id]->ops->write_space) {
@@ -213,6 +217,9 @@ void iodev_console_write(const void *buf, size_t length)
 
     if (do_lock)
         spin_lock(&console_lock);
+
+    if (console_tap && length)
+        console_tap(buf, length);
 
     if (in_iodev) {
         if (length && iodevs[IODEV_UART]->usage & USAGE_CONSOLE) {
@@ -293,6 +300,32 @@ void iodev_console_write(const void *buf, size_t length)
     }
 
     in_iodev--;
+    if (do_lock)
+        spin_unlock(&console_lock);
+}
+
+void iodev_console_set_tap(void (*tap)(const void *buf, size_t length))
+{
+    bool do_lock = mmu_active();
+
+    if (do_lock)
+        spin_lock(&console_lock);
+    /* Replay what con_buf still holds, so the tap starts with the output
+     * printed before it was installed; nothing can be printed in between. */
+    if (tap) {
+        size_t avail = min(con_wp, (size_t)CONSOLE_BUFFER_SIZE);
+        size_t start = con_wp - avail;
+
+        while (avail) {
+            size_t pos = start % CONSOLE_BUFFER_SIZE;
+            size_t block = min(avail, CONSOLE_BUFFER_SIZE - pos);
+
+            tap(&con_buf[pos], block);
+            start += block;
+            avail -= block;
+        }
+    }
+    console_tap = tap;
     if (do_lock)
         spin_unlock(&console_lock);
 }

@@ -33,6 +33,9 @@
  *                      PCIe + chip only; boot = + firmware from the ESP and the
  *                      Windows adapter; on = + join a saved network
  *                      (hv_j613_wifi.c, docs/J613-STANDALONE.md)
+ *   log=esp|off        write m1n1's log to m1n1/j613-standalone.log on this
+ *                      ESP before Windows starts or before falling back to the
+ *                      proxy (default esp; hv_j613_log.c)
  *
  * Unknown keys are counted and ignored (forward compatibility); a bad value
  * or a malformed line makes the whole file invalid, and an invalid file never
@@ -62,6 +65,7 @@ struct hv_j613_config {
     struct hv_j613_clock_setting clock;
     struct hv_j613_tz tz;
     uint32_t wifi; /* enum hv_j613_wifi_mode */
+    bool log_esp;
     uint32_t unknown_keys;
     uint32_t error_line; /* 1-based line of the first error, 0 if none */
 };

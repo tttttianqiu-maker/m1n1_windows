@@ -16,6 +16,7 @@ void hv_j613_config_defaults(struct hv_j613_config *config)
         .kbdlight = HV_J613_KBDLIGHT_OFF,
         .usb_reset = false,
         .wifi = HV_J613_WIFI_OFF,
+        .log_esp = true,
     };
 }
 
@@ -95,6 +96,18 @@ static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char
                 c->wifi = i;
                 return true;
             }
+        }
+        return false;
+    }
+    if (equals(k, kn, "log")) {
+        /* Only the two words the docs name: a typo must not silently pick one. */
+        if (equals(v, vn, "esp")) {
+            c->log_esp = true;
+            return true;
+        }
+        if (equals(v, vn, "off")) {
+            c->log_esp = false;
+            return true;
         }
         return false;
     }
