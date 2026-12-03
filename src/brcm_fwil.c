@@ -842,7 +842,12 @@ void brcm_escan_event(const struct brcm_event *ev)
     if (dlen < 12 + 128)
         return;
     u32 buflen = get_le32(d);
-    if (buflen > dlen || get_le16(d + 8) != scan_sync || get_le16(d + 10) != 1)
+    /* cfg80211.c brcmf_cfg80211_escan_handler: buflen at least the whole escan result
+       (12 + bss_info), at most the event data. Without the lower bound a buflen under 12
+       made "buflen - 12" below wrap, so any bss_info length passed and the IE walk ran
+       off the end of the event buffer by up to 4 GiB (dongle-controlled) */
+    if (buflen < 12 + 128 || buflen > dlen || get_le16(d + 8) != scan_sync ||
+        get_le16(d + 10) != 1)
         return; /* another scan's result, or a malformed one */
     const u8 *bi = d + 12;
     u32 bilen = get_le32(bi + 4);
