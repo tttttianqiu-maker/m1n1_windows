@@ -1390,8 +1390,10 @@ void hv_psci_start_suspend_to_power_down(unsigned int end_power_level, const ent
    unsigned int max_off_level = hv_psci_find_max_off_level(power_state_info);
    unsigned int cpu_identifier = hv_psci_get_core_position();
    hv_psci_set_suspend_power_level(end_power_level);
-   uint64_t ptr_of_target_power_level = (uint64_t)psci_cpu_data_array[cpu_identifier].target_power_level;
-   dc_civac_range(((void *)ptr_of_target_power_level), sizeof(((void *)ptr_of_target_power_level)));
+   // Clean the field itself (TF-A psci_set_suspend_pwrlvl + flush_cpu_data):
+   // the old code passed the field's value (a level, 0..2) as the address.
+   dc_civac_range(&psci_cpu_data_array[cpu_identifier].target_power_level,
+                  sizeof(psci_cpu_data_array[cpu_identifier].target_power_level));
    UNUSED(entry_point);
    //
    // ARM TF-A uses this, but do we need to save this?
