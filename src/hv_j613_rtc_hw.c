@@ -16,6 +16,7 @@
  */
 
 #include "hv_j613_rtc.h"
+#include "hv_poweroff.h"
 #include "adt.h"
 #include "iodev.h"
 #include "smc.h"
@@ -97,6 +98,40 @@ static const char *find_pmu(const char *bus_path, u8 addr)
             return adt_get_name(adt, node);
     }
     return NULL;
+}
+
+/*
+ * The primary PMU (Linux DT pmic@N on nub_spmi, "apple,spmi-nvmem") after the ADT
+ * cross-check above. Also used by hv_poweroff.c for the boot_stage / shutdown_flag cells.
+ * Fills *addr with the PMU's SPMI address; the caller spmi_shutdown()s the result.
+ */
+spmi_dev_t *hv_j613_pmu_open(u8 *addr, const char *who)
+{
+    const struct pmu_rtc_cell *cell = cell_for_chip();
+    static char bus[64];
+    const char *pmu;
+
+    if (!cell) {
+        printf("%s: no PMU known for chip 0x%x\n", who, chip_id);
+        return NULL;
+    }
+    if (!find_spmi_bus(cell->spmi_base, bus, sizeof(bus))) {
+        printf("%s: no ADT SPMI controller at 0x%lx (Linux DT nub_spmi)\n", who,
+               cell->spmi_base);
+        return NULL;
+    }
+    pmu = find_pmu(bus, cell->pmu_addr);
+    if (!pmu) {
+        printf("%s: %s has no PMU at SPMI address 0x%x\n", who, bus, cell->pmu_addr);
+        return NULL;
+    }
+    spmi_dev_t *spmi = spmi_init(bus);
+    if (!spmi) {
+        printf("%s: spmi_init(%s) failed\n", who, bus);
+        return NULL;
+    }
+    *addr = cell->pmu_addr;
+    return spmi;
 }
 
 static bool read_rtc(struct hv_j613_rtc_sample *sample)

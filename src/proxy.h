@@ -164,6 +164,7 @@ typedef enum {
     P_HV_KBD_BACKLIGHT = 0xc23,
     P_HV_WIFI = 0xc24,
     P_HV_LID_MODE = 0xc25,
+    P_HV_POWEROFF_MODE = 0xc28, /* `j613 poweroff`: 0 reboot (default), 1 SMC power-off */
     P_HV_USB_HOTPLUG_MODE = 0xc2a, /* gap: 0xc25..0xc29 left for parallel branches */
 
     P_FB_INIT = 0xd00,
