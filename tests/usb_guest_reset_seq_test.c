@@ -220,10 +220,56 @@ static void test_no_core_and_bad_id(void)
     assert(*reg(&f, PH + USBRS_PH_AON_GEN) == USBRS_PH_AON_GEN_DWC3_RESET_N);
 }
 
+
+static void put_tunable(unsigned char *p, u32 offset, u32 size_bits, u32 m, u32 v)
+{
+    u32 w[3] = {offset | (size_bits << 24), m, v};
+    for (int i = 0; i < 3; i++)
+        for (int b = 0; b < 4; b++)
+            p[i * 4 + b] = (unsigned char)(w[i] >> (8 * b));
+}
+
+/* ADT DRD tunables: 12-byte entries, 32-bit only, aligned, inside the block; RMW with mask */
+static void test_drd_tunables(void)
+{
+    struct fake f;
+    setup(&f);
+    struct usb_reset_io io = {f_read, f_write, f_udelay, NULL, &f};
+    unsigned char t[36];
+
+    assert(usb_drd_tunable_blocks[0].base == 0xc100 && usb_drd_tunable_blocks[0].size == 0x600);
+    assert(usb_drd_tunable_blocks[1].base == 0xd800 && usb_drd_tunable_blocks[2].base == 0xd000);
+
+    put_tunable(t, 0x10, 32, 0x0000ff00, 0x00001200);   /* GCTL (0xc110) */
+    put_tunable(t + 12, 0x5fc, 32, 0xffffffff, 0x1);    /* last word of the block */
+    put_tunable(t + 24, 0x0, 32, 0x0000000f, 0x5);      /* GSBUSCFG0 */
+    assert(usb_drd_tunables_check(t, 36, 0x600) == 3);
+    *reg(&f, DWC3 + USBRS_DWC3_GCTL) = 0x30c1ab04;
+    *reg(&f, DWC3 + USBRS_DWC3_GSBUSCFG0) = 0xf0;
+    usb_drd_tunables_apply(&io, DWC3 + 0xc100, t, 36);
+    assert(*reg(&f, DWC3 + USBRS_DWC3_GCTL) == 0x30c11204);
+    assert(*reg(&f, DWC3 + 0xc100 + 0x5fc) == 0x1);
+    assert(*reg(&f, DWC3 + USBRS_DWC3_GSBUSCFG0) == 0xf5);
+
+    /* malformed lists are refused as a whole */
+    assert(usb_drd_tunables_check(t, 35, 0x600) == -1);
+    assert(usb_drd_tunables_check(t, 0, 0x600) == -1);
+    assert(usb_drd_tunables_check(NULL, 12, 0x600) == -1);
+    put_tunable(t + 12, 0x600, 32, 1, 1);               /* past the block */
+    assert(usb_drd_tunables_check(t, 36, 0x600) == -1);
+    put_tunable(t + 12, 0x12, 32, 1, 1);                /* unaligned */
+    assert(usb_drd_tunables_check(t, 36, 0x600) == -1);
+    put_tunable(t + 12, 0x10, 16, 1, 1);                /* not 32-bit */
+    assert(usb_drd_tunables_check(t, 36, 0x600) == -1);
+    put_tunable(t + 12, 0x7fc, 32, 1, 1);               /* fits the 0x800 dbg/link blocks */
+    assert(usb_drd_tunables_check(t, 36, 0x800) == 3);
+}
+
 int main(void)
 {
     test_order();
     test_no_core_and_bad_id();
+    test_drd_tunables();
     printf("usb_guest_reset_seq_test: ok\n");
     return 0;
 }

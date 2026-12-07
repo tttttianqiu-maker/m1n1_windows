@@ -711,6 +711,50 @@ static void usb_rs_evt_done(void *ctx, u32 before, u32 after)
     printf("usb: T8122 EVT_USB2_CTL 0x%x -> 0x%x\n", before, after);
 }
 
+/*
+ * `j613 usb tunables`: the ADT controller tunables of the guest port after the ordered reset's
+ * core soft reset (usb_guest_reset_seq.h). All three lists or none: a missing or malformed list
+ * leaves the controller exactly as the ordered reset made it.
+ */
+bool hv_usb_drd_tunables;
+
+static void usb_guest_apply_drd_tunables(u64 dwc3)
+{
+    char path[32];
+    const void *raw[USBRS_DRD_TUNABLE_COUNT];
+    u32 len[USBRS_DRD_TUNABLE_COUNT];
+    int count[USBRS_DRD_TUNABLE_COUNT];
+
+    snprintf(path, sizeof(path), FMT_DRD_PATH, 1);
+    int node = adt_path_offset(adt, path);
+    if (node < 0) {
+        printf("usb: DRD tunables: no %s\n", path);
+        return;
+    }
+    for (int i = 0; i < USBRS_DRD_TUNABLE_COUNT; i++) {
+        const struct usb_drd_tunable_block *b = &usb_drd_tunable_blocks[i];
+
+        len[i] = 0;
+        raw[i] = adt_getprop(adt, node, b->adt_name, &len[i]);
+        count[i] = raw[i] ? usb_drd_tunables_check(raw[i], len[i], b->size) : -1;
+        if (count[i] < 0) {
+            printf("usb: DRD tunables: %s %s (len %u); none applied\n", b->adt_name,
+                   raw[i] ? "malformed" : "missing", len[i]);
+            return;
+        }
+    }
+
+    const struct usb_reset_io io = {
+        .read32 = usb_rs_read32,
+        .write32 = usb_rs_write32,
+        .udelay = usb_rs_udelay,
+    };
+    for (int i = 0; i < USBRS_DRD_TUNABLE_COUNT; i++)
+        usb_drd_tunables_apply(&io, dwc3 + usb_drd_tunable_blocks[i].base, raw[i], len[i]);
+    printf("usb: DRD tunables applied: gbl %d, dbg %d, link %d entries; GCTL=0x%x\n", count[0],
+           count[1], count[2], read32(dwc3 + USBRS_DWC3_GCTL));
+}
+
 int usb_guest_port_reset_ordered(u64 dwc3)
 {
     struct usb_drd_regs r;
@@ -759,6 +803,8 @@ int usb_guest_port_reset_ordered(u64 dwc3)
     printf("usb: ordered reset done: GCTL=0x%x GUSB2PHYCFG=0x%x SIG=0x%x aon=0x%x\n",
            read32(dwc3 + USBRS_DWC3_GCTL), read32(dwc3 + USBRS_DWC3_GUSB2PHYCFG),
            read32(u2 + U2_SIG), read32(ph + PIPEHANDLER_AON_GEN));
+    if (hv_usb_drd_tunables)
+        usb_guest_apply_drd_tunables(dwc3);
     return 0;
 }
 

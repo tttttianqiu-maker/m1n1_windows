@@ -1115,7 +1115,9 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_MTP_FIRMWARE, addr, size)
     def hv_usb_reset_mode(self, enable):
         # Guest-port USB: Linux-ordered PHY + DWC3 reset at the guest OS's HCRST.
-        return self.request(self.P_HV_USB_RESET_MODE, 1 if enable else 0)
+        # 3 = the same + the ADT DRD controller tunables after it (`j613 usb tunables`).
+        mode = enable if isinstance(enable, int) and not isinstance(enable, bool) else (1 if enable else 0)
+        return self.request(self.P_HV_USB_RESET_MODE, mode)
     def hv_usb_hotplug_mode(self, mode):
         # Guest-port USB hot-plug: 0 off, 1 on (cable event -> HCE to the guest -> ordered
         # reset at its controller reset; implies hv_usb_reset_mode(1)), 2 watch/log only.

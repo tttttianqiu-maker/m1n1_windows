@@ -514,8 +514,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                 request->args[4]);
             break;
         case P_HV_USB_RESET_MODE:
+            /* bit 0 (any nonzero): ordered reset; bit 1: + ADT DRD tunables after it */
             hv_usb_ordered_reset = request->args[0] != 0;
-            printf("HV: guest USB ordered reset %s\n", hv_usb_ordered_reset ? "ON" : "off");
+            hv_usb_drd_tunables = (request->args[0] & 2) != 0;
+            printf("HV: guest USB ordered reset %s%s\n", hv_usb_ordered_reset ? "ON" : "off",
+                   hv_usb_drd_tunables ? " + DRD tunables" : "");
             reply->retval = 1;
             break;
         case P_HV_USB_HOTPLUG_MODE:
