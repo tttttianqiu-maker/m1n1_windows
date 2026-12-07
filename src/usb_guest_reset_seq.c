@@ -120,3 +120,44 @@ int usb_guest_reset_seq(const struct usb_reset_io *io, const struct usb_reset_re
     set(io, dwc3 + USBRS_DWC3_GSBUSCFG1, 0xf00);
     return 0;
 }
+
+/* In the order Linux dwc3-apple applies them (gbl-default, dbg, link). */
+const struct usb_drd_tunable_block usb_drd_tunable_blocks[USBRS_DRD_TUNABLE_COUNT] = {
+    {"tunable_DRD_USB31_GBL_DEFAULT", 0xc100, 0x600},
+    {"tunable_DRD_USB31_DBG_DEFAULT", 0xd800, 0x800},
+    {"tunable_LINK_REGS_DEFAULT", 0xd000, 0x800},
+};
+
+static u32 le32_at(const uint8_t *p)
+{
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+int usb_drd_tunables_check(const void *raw, u32 len, u32 block_size)
+{
+    const uint8_t *p = raw;
+
+    if (!raw || !len || len % 12)
+        return -1;
+    for (u32 i = 0; i < len; i += 12) {
+        u32 word = le32_at(p + i);
+        u32 offset = word & 0xffffff, size = word >> 24;
+
+        if (size != 32 || offset % 4 || offset > block_size - 4)
+            return -1;
+    }
+    return (int)(len / 12);
+}
+
+void usb_drd_tunables_apply(const struct usb_reset_io *io, u64 block_base, const void *raw,
+                            u32 len)
+{
+    const uint8_t *p = raw;
+
+    for (u32 i = 0; i + 12 <= len; i += 12) {
+        u32 offset = le32_at(p + i) & 0xffffff;
+        u32 m = le32_at(p + i + 4), v = le32_at(p + i + 8);
+
+        mask(io, block_base + offset, m, v);
+    }
+}

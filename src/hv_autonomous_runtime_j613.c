@@ -46,6 +46,7 @@
 #include "tinf/tinf.h"
 #include "types.h"
 #include "uartproxy.h"
+#include "usb.h"
 #include "utils.h"
 #include "xnuboot.h"
 
@@ -115,11 +116,11 @@ static bool read_switches(struct j613_runtime *rt)
         return false;
     }
     J613_LOG("switches from ESP %d: standalone=%u mtp=%u trackpad=%u screen=%u rows=%u "
-             "battery=%u kbdlight=%d usb_reset=%u log=%s unknown=%u\n",
+             "battery=%u kbdlight=%d usb_reset=%u usb_tunables=%u log=%s unknown=%u\n",
              rt->esp, rt->config.standalone, rt->config.mtp, rt->config.trackpad,
              rt->config.screen, rt->config.screen_rows, rt->config.battery,
              rt->config.kbdlight == HV_J613_KBDLIGHT_OFF ? -1 : (int)rt->config.kbdlight,
-             rt->config.usb_reset, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
+             rt->config.usb_reset, rt->config.usb_tunables, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
     if (!rt->config.standalone) {
         J613_LOG("standalone=off: leaving Windows to the assisted path\n");
         return false;
@@ -427,7 +428,8 @@ static bool apply_switches(struct j613_runtime *rt)
     else if (rt->mt_fw)
         hv_dchid_set_mt_firmware(rt->mt_fw, rt->mt_fw_size);
 
-    hv_usb_ordered_reset = rt->config.usb_reset;
+    hv_usb_ordered_reset = rt->config.usb_reset || rt->config.usb_tunables;
+    hv_usb_drd_tunables = rt->config.usb_tunables;
     if (rt->config.battery)
         hv_battery_set_mode(true);
     if (rt->config.kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(rt->config.kbdlight))

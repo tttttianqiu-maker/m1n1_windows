@@ -16,16 +16,17 @@ static void test_config(void)
 
     /* Off by default: an empty or missing file never launches. */
     hv_j613_config_defaults(&c);
-    assert(!c.standalone && c.mtp && c.trackpad && c.screen && !c.battery && !c.usb_reset);
+    assert(!c.standalone && c.mtp && c.trackpad && c.screen && !c.battery && !c.usb_reset &&
+           !c.usb_tunables);
     assert(c.kbdlight == HV_J613_KBDLIGHT_OFF && c.screen_rows == 0);
     assert(parse("", &c) && !c.standalone);
     assert(parse("# nothing\n\n   \n", &c) && !c.standalone);
 
     assert(parse("standalone=on\n", &c) && c.standalone);
     assert(parse("  standalone = on   # go\r\nmtp=off\nkbdlight=5\nbattery=1\n"
-                 "usb_reset=yes\nscreen=off\nscreen_rows=64\ntrackpad=false",
+                 "usb_reset=yes\nusb_tunables=on\nscreen=off\nscreen_rows=64\ntrackpad=false",
                  &c));
-    assert(c.standalone && !c.mtp && c.kbdlight == 5 && c.battery && c.usb_reset && !c.screen &&
+    assert(c.standalone && !c.mtp && c.kbdlight == 5 && c.battery && c.usb_reset && c.usb_tunables && !c.screen &&
            c.screen_rows == 64 && !c.trackpad && c.unknown_keys == 0);
     assert(parse("kbdlight=on\n", &c) && c.kbdlight == 3);
     assert(parse("kbdlight=off\n", &c) && c.kbdlight == HV_J613_KBDLIGHT_OFF);

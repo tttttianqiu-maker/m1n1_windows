@@ -24,6 +24,8 @@
  *   battery=on|off     `j613 battery on` (default off)
  *   kbdlight=off|0..8  `j613 kbdlight on N` (default off)
  *   usb_reset=on|off   `j613 usb reset` (default off)
+ *   usb_tunables=on|off  `j613 usb tunables`: + the ADT DRD tunables after the
+ *                      ordered reset (default off; on implies usb_reset)
  *   clock=on|off|YYYY-MM-DD[THH:MM]  guest wall clock (`j613 clock`;
  *                      default on = the Air's RTC, hv_j613_rtc.h)
  *   tz=<POSIX TZ>      zone for clock=on, e.g. CET-1CEST,M3.5.0,M10.5.0/3
@@ -62,6 +64,7 @@ struct hv_j613_config {
     bool battery;
     uint32_t kbdlight; /* HV_J613_KBDLIGHT_OFF or 0..8 */
     bool usb_reset;
+    bool usb_tunables;
     struct hv_j613_clock_setting clock;
     struct hv_j613_tz tz;
     uint32_t wifi; /* enum hv_j613_wifi_mode */

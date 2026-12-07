@@ -88,4 +88,30 @@ struct usb_reset_result {
 int usb_guest_reset_seq(const struct usb_reset_io *io, const struct usb_reset_regs *r,
                         struct usb_reset_result *res);
 
+/*
+ * DWC3 controller tunables of the ADT (/arm-io/usb-drdN), which macOS applies after every
+ * controller reset and which the core soft reset of usb_guest_reset_seq() undoes. Facts from
+ * aurora-silicon/aura kboot_atc.c (drd_default_tunables: "without them a controller in device
+ * mode enumerates but never finishes SET_CONFIGURATION ...; seen on T8132 J713 and T8122 J615")
+ * and Aurora Linux dwc3-apple.c (block bases, applied after each core init); reimplemented here.
+ * Each ADT entry is 12 bytes: offset:24 | size:8 (bits), mask, value; value |= (old & ~mask).
+ * Offsets are relative to the block the list names, given from the DWC3 core base.
+ */
+#define USBRS_DRD_TUNABLE_COUNT 3
+struct usb_drd_tunable_block {
+    const char *adt_name;
+    u32 base; /* from the DWC3 core base */
+    u32 size;
+};
+extern const struct usb_drd_tunable_block usb_drd_tunable_blocks[USBRS_DRD_TUNABLE_COUNT];
+
+/*
+ * Validate one ADT tunable list against its block (all entries 32-bit, aligned, inside).
+ * Returns the entry count, or -1 if the list is malformed.
+ */
+int usb_drd_tunables_check(const void *raw, u32 len, u32 block_size);
+/* Apply a list usb_drd_tunables_check() accepted at dwc3 + block base. */
+void usb_drd_tunables_apply(const struct usb_reset_io *io, u64 block_base, const void *raw,
+                            u32 len);
+
 #endif
