@@ -456,9 +456,28 @@ static void display_guest_unmap(void *opaque, u64 iova, u64 size)
     dart_unmap(dcp->dart_dcp, iova, size);
 }
 
+/*
+ * m1n1's DCP iBoot EPIC interface (dcp_iboot.c) only knows the macOS 12/13/14
+ * DCP firmware. Upstream AsahiLinux/m1n1 skips display configuration for OS
+ * firmware >= 15.0 beta 1 ("Configuration will fail and likely crash DCP",
+ * 8095415 + 5e3a756). EXP-20261105-006 on the J613 got `EPIC: IOP returned
+ * 0xe00002c2` (kIOReturnBadArgument) for the guest surface swap.
+ */
+static bool display_dcp_iboot_supported(const char *what)
+{
+    if (!firmware_os_in_range(V15_0B1, V_UNKNOWN))
+        return true;
+
+    printf("display: %s skipped: no DCP iBoot interface for OS firmware %s (%s)\n", what,
+           os_firmware.string, os_firmware.iboot);
+    return false;
+}
+
 int display_prepare_guest_surface(u64 base, u64 size, u32 width, u32 height, u32 stride,
                                   u32 depth)
 {
+    if (!display_dcp_iboot_supported("guest surface handoff"))
+        return 0;
     if (display_start_dcp() < 0)
         return 0;
     if (display_is_external) {
@@ -498,6 +517,9 @@ int display_configure(const char *config)
     printf("display: skip configuration (NO_DISPLAY)\n");
     return 0;
 #endif
+
+    if (!display_dcp_iboot_supported("configuration"))
+        return 0;
 
     display_parse_mode(config, &want, &opts);
 
@@ -749,8 +771,8 @@ int display_init(void)
         fb_clear_direct(); // Old m1n1 stage1 ends up with an ugly logo situation, clear it.
         return display_configure(NULL);
 #ifndef CHAINLOADING
-    } else if (!has_notch && firmware_sfw_in_range(V15_0B1, FW_MAX) &&
-               os_firmware.version < V15_0B1) {
+    } else if (!has_notch && chip_id <= T8112 && firmware_sfw_in_range(V15_0B1, FW_MAX) &&
+               !firmware_os_in_range(V15_0B1, V_UNKNOWN)) {
         printf("display: Internal display on t8103 or t8112 with Sequoia SFW, power cycling\n");
         display_needs_power_cycle = true;
         return display_configure(NULL);

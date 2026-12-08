@@ -12,6 +12,7 @@ hv_guest_memory_map_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
+firmware_version_test
 cpufreq_state_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
@@ -26,6 +27,7 @@ hv_diag_test
 hv_fb_stream_test
 hv_fb_stream_usb_limit_test
 hv_fb_mirror_test
+display_facts_test
 hv_guest_cpu_state_test
 hv_irq_routes_test
 hv_pci_state_test
@@ -117,6 +119,10 @@ for name in "$@"; do
             definitions="-DDISPLAY_GUEST_HOST_TEST"
             sources="$sources src/display_guest.c"
             ;;
+        firmware_version_test)
+            definitions="-DFIRMWARE_VERSION_HOST_TEST"
+            sources="$sources src/firmware_version.c"
+            ;;
         cpufreq_state_test)
             sources="$sources src/cpufreq_state.c"
             ;;
@@ -158,6 +164,10 @@ for name in "$@"; do
         hv_fb_mirror_test)
             definitions="-DHV_FB_MIRROR_HOST_TEST"
             sources="$sources src/hv_fb_mirror.c"
+            ;;
+        display_facts_test)
+            definitions="-DDISPLAY_FACTS_HOST_TEST"
+            sources="$sources src/display_facts.c"
             ;;
         hv_fb_stream_usb_limit_test)
             definitions="-DHV_FB_STREAM_HOST_TEST -DUARTPROXY_EVENT_HOST_TEST"

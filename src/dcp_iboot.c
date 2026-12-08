@@ -282,7 +282,8 @@ static int swap_set_layer_v13_3(dcp_iboot_if_t *iboot, int layer_id, dcp_layer_t
 int dcp_ib_swap_set_layer(dcp_iboot_if_t *iboot, int layer_id, dcp_layer_t *layer,
                           dcp_rect_t *src_rect, dcp_rect_t *dst_rect)
 {
-    if (os_firmware.version < V13_3)
+    /* By version number: a stub newer than fw_versions[] is V_UNKNOWN (0) in the enum. */
+    if (!firmware_os_in_range(V13_3, V_UNKNOWN))
         return swap_set_layer_v12_3(iboot, layer_id, layer, src_rect, dst_rect);
     else
         return swap_set_layer_v13_3(iboot, layer_id, layer, src_rect, dst_rect);

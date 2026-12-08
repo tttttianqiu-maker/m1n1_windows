@@ -40,6 +40,7 @@ struct hv_fb_mirror {
     u32 height;
     bool dst_30bit;
     u32 rows_per_tick;
+    u32 dst_y; /* first destination row (notch-safe placement), 0 = top-left */
     u32 next_row;
     u64 frames;
     hv_fb_mirror_sync_fn sync_src;
@@ -62,9 +63,24 @@ static inline u32 hv_fb_mirror_pixel30(u32 xrgb)
  * Returns false (and leaves the mirror disabled) on any inconsistent input.
  */
 bool hv_fb_mirror_configure(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 src_height,
-                            u32 src_stride, u64 dst, u32 dst_width, u32 dst_height,
-                            u32 dst_stride, u32 dst_depth, u32 rows_per_tick,
-                            hv_fb_mirror_sync_fn sync_src);
+                            u32 src_stride, u64 dst, u32 dst_width, u32 dst_height, u32 dst_stride,
+                            u32 dst_depth, u32 rows_per_tick, hv_fb_mirror_sync_fn sync_src);
+
+/*
+ * The same, with the copy starting at destination row dst_y (the rows above stay as they
+ * are; the caller clears them). `j613 display notch`: a 16:10 guest surface placed below
+ * the notch rows of a taller panel. dst_y must leave at least one destination row.
+ */
+bool hv_fb_mirror_configure_at(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 src_height,
+                               u32 src_stride, u64 dst, u32 dst_width, u32 dst_height,
+                               u32 dst_stride, u32 dst_depth, u32 dst_y, u32 rows_per_tick,
+                               hv_fb_mirror_sync_fn sync_src);
+
+/* The destination row that bottom-aligns the source (0 if the source is as tall or taller) */
+static inline u32 hv_fb_mirror_bottom_row(u32 src_height, u32 dst_height)
+{
+    return src_height < dst_height ? dst_height - src_height : 0;
+}
 void hv_fb_mirror_disable(struct hv_fb_mirror *m);
 void hv_fb_mirror_tick(struct hv_fb_mirror *m);
 
