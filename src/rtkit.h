@@ -30,6 +30,9 @@ void rtkit_free(rtkit_dev_t *rtk);
 
 bool rtkit_start_ep(rtkit_dev_t *rtk, u8 ep);
 bool rtkit_boot(rtkit_dev_t *rtk);
+/* after a failed rtkit_boot(): true when the caller must keep (leak) its DMA memory,
+ * DART/IOVA/SART mappings and shared memory, because the coprocessor may still run */
+bool rtkit_boot_keeps_dma(rtkit_dev_t *rtk);
 void rtkit_set_sram_window(rtkit_dev_t *rtk, u64 base, u64 size);
 
 bool rtkit_can_recv(rtkit_dev_t *rtk);

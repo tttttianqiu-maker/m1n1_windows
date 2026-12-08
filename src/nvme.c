@@ -132,6 +132,8 @@ static sart_dev_t *nvme_sart = NULL;
 static u64 nvme_base;
 
 static struct nvme_queue adminq, ioq;
+/* rtkit_boot() gave up with ANS possibly running: its memory is kept, never re-init */
+static bool nvme_boot_stuck;
 static u64 io_prp_list[SZ_4K / sizeof(u64)] ALIGNED(SZ_4K);
 
 static bool alloc_queue(struct nvme_queue *q)
@@ -297,6 +299,10 @@ bool nvme_init(void)
         printf("nvme: already initialized\n");
         return true;
     }
+    if (nvme_boot_stuck) {
+        printf("nvme: an earlier RTKit boot timed out; not booting ANS again\n");
+        return false;
+    }
 
     int adt_path[8];
     int node = adt_path_offset_trace(adt, "/arm-io/ans", adt_path);
@@ -342,8 +348,18 @@ bool nvme_init(void)
     if (!nvme_rtkit)
         goto out_sart;
 
-    if (!rtkit_boot(nvme_rtkit))
+    if (!rtkit_boot(nvme_rtkit)) {
+        if (rtkit_boot_keeps_dma(nvme_rtkit)) {
+            /* ANS may still DMA into its buffers and queues: keep them and the SART */
+            printf("nvme: RTKit boot timed out; buffers kept (coprocessor may still run)\n");
+            nvme_boot_stuck = true;
+            nvme_rtkit = NULL;
+            nvme_sart = NULL;
+            nvme_asc = NULL;
+            return false;
+        }
         goto out_rtkit;
+    }
 
     if (poll32(nvme_base + NVME_BOOT_STATUS, 0xffffffff, NVME_BOOT_STATUS_OK, USEC_PER_SEC) < 0) {
         printf("nvme: ANS did not boot correctly.\n");
@@ -453,8 +469,19 @@ void nvme_ensure_shutdown(void)
     if (!nvme_rtkit)
         goto fail;
 
-    if (!rtkit_boot(nvme_rtkit))
+    if (!rtkit_boot(nvme_rtkit)) {
+        if (rtkit_boot_keeps_dma(nvme_rtkit)) {
+            printf("nvme: RTKit boot timed out; buffers kept (coprocessor may still run)\n");
+            nvme_rtkit = NULL;
+            nvme_sart = NULL;
+            nvme_asc = NULL;
+            /* the reset the fail path below does too; it frees nothing */
+            pmgr_reset(nvme_die, "ANS");
+            pmgr_reset(nvme_die, "ANS2");
+            return;
+        }
         goto fail;
+    }
 
     rtkit_sleep(nvme_rtkit);
 

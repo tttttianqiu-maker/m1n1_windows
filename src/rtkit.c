@@ -3,6 +3,7 @@
 #include "../config.h"
 
 #include "rtkit.h"
+#include "rtkit_boot_policy.h"
 #include "adt.h"
 #include "asc.h"
 #include "dart.h"
@@ -106,6 +107,7 @@ struct rtkit_dev {
     u32 syslog_cnt, syslog_size;
 
     bool crashed;
+    bool boot_keep_dma; /* rtkit_boot() failed with the coprocessor possibly running */
 };
 
 struct syslog_log {
@@ -566,6 +568,8 @@ bool rtkit_boot(rtkit_dev_t *rtk)
 {
     struct asc_message msg;
 
+    rtk->boot_keep_dma = false;
+
     /* boot the IOP if it isn't already */
     asc_cpu_start(rtk->asc);
     /* can be sent unconditionally to wake up a possibly sleeping IOP */
@@ -711,11 +715,15 @@ bool rtkit_boot(rtkit_dev_t *rtk)
         if (ret == 1)
             rtkit_printf("unexpected message to non-system endpoint 0x%02x during boot: %lx\n",
                          rtk_msg.ep, rtk_msg.msg);
-        else if (ret < 0)
+        else if (ret < 0) {
+            /* buffers may be handed out by now: see rtkit_boot_policy.h */
+            rtk->boot_keep_dma = rtkit_boot_fail_keeps_dma(true, false, rtk->crashed);
             return false;
+        }
         if (rtk->iop_power != RTKIT_POWER_ON && timeout_expired(power_timeout)) {
             rtkit_printf("IOP did not report power on within 10 s (state 0x%x)\n",
                          rtk->iop_power);
+            rtk->boot_keep_dma = rtkit_boot_fail_keeps_dma(true, true, rtk->crashed);
             return false;
         }
     }
@@ -726,10 +734,16 @@ bool rtkit_boot(rtkit_dev_t *rtk)
     msg.msg1 = RTKIT_EP_MGMT;
     if (!asc_send(rtk->asc, &msg)) {
         rtkit_printf("unable to send AP power message\n");
+        rtk->boot_keep_dma = rtkit_boot_fail_keeps_dma(true, false, rtk->crashed);
         return false;
     }
 
     return true;
+}
+
+bool rtkit_boot_keeps_dma(rtkit_dev_t *rtk)
+{
+    return rtk && rtk->boot_keep_dma;
 }
 
 static bool rtkit_switch_power_state(rtkit_dev_t *rtk, enum rtkit_power_state target)

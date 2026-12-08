@@ -29,6 +29,8 @@ static asc_dev_t *mtp_asc;
 static dart_dev_t *mtp_dart;
 static iova_domain_t *mtp_iovad;
 static rtkit_dev_t *mtp_rtkit;
+/* rtkit_boot() gave up with the MTP possibly running: its memory is kept, never re-init */
+static bool mtp_boot_stuck;
 static bool mtp_up;
 
 bool hv_mtp_running(void)
@@ -50,6 +52,10 @@ bool hv_mtp_init(void)
         return true; /* J313 uses SPI HID; nothing to do */
     if (mtp_up)
         return true;
+    if (mtp_boot_stuck) {
+        printf("hv_mtp: an earlier RTKit boot timed out; not booting the MTP again\n");
+        return false;
+    }
 
     int node = adt_path_offset(adt, MTP_ASC_PATH);
     if (node < 0) {
@@ -136,6 +142,12 @@ bool hv_mtp_init(void)
      * hello/epmap/power-state handshake; it also covers the "already running,
      * just wake it" case like apple_rtkit_wake() in Linux. */
     if (!rtkit_boot(mtp_rtkit)) {
+        if (rtkit_boot_keeps_dma(mtp_rtkit)) {
+            /* the MTP may still DMA into its buffers: keep them, the DART and the IOVAs */
+            printf("hv_mtp: RTKit boot timed out; buffers kept (coprocessor may still run)\n");
+            mtp_boot_stuck = true;
+            return false;
+        }
         printf("hv_mtp: RTKit boot failed\n");
         goto out_rtkit;
     }

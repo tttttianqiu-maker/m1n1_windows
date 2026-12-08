@@ -71,6 +71,10 @@ static u32 smc_unexpected_notify_logs;
  */
 static DECLARE_SPINLOCK(smc_lock);
 
+/* rtkit_boot() gave up with the SMC possibly running: that session's memory is kept and
+ * no second RTKit instance is booted on the mailbox for the rest of this m1n1 run */
+static bool smc_boot_stuck;
+
 static void smc_handle_msg(smc_dev_t *smc, u64 msg)
 {
     if (!smc->shmem)
@@ -197,6 +201,8 @@ void smc_shutdown(smc_dev_t *smc)
 
 static smc_dev_t *smc_boot(void)
 {
+    if (smc_boot_stuck)
+        return NULL; /* smc_init() and smc_keep_open() alike; logged once when it happened */
     smc_dev_t *smc = calloc(1, sizeof(smc_dev_t));
     if (!smc)
         return NULL;
@@ -214,6 +220,11 @@ static smc_dev_t *smc_boot(void)
     }
 
     if (!rtkit_boot(smc->rtkit)) {
+        if (rtkit_boot_keeps_dma(smc->rtkit)) {
+            printf("SMC: RTKit boot timed out; buffers kept (coprocessor may still run)\n");
+            smc_boot_stuck = true;
+            return NULL;
+        }
         printf("SMC: failed to boot RTKit\n");
         goto out_rtkit;
     }
