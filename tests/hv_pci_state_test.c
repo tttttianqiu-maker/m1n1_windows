@@ -50,6 +50,22 @@ int main(void)
     assert(!hv_pci_bar64_programmed(0x00000000, 0x0, sz, &addr));
     assert(!hv_pci_bar64_programmed(0x00000000, 0x4, 0x1800000, &addr)); /* size not 2^n */
 
+    /* BAR placement: inside the 512 MiB window at 0x4_0000_0000, clear of another BAR */
+    const uint64_t win = 0x400000000ULL;
+    assert(hv_pci_bar_placement_ok(0x401000000ULL, 0x4000, win, 0, 0));
+    assert(hv_pci_bar_placement_ok(0x41fffc000ULL, 0x4000, win, 0, 0)); /* last page */
+    assert(!hv_pci_bar_placement_ok(0x420000000ULL, 0x4000, win, 0, 0)); /* past the end */
+    assert(!hv_pci_bar_placement_ok(0x41fffe000ULL, 0x4000, win, 0, 0)); /* straddles it */
+    assert(!hv_pci_bar_placement_ok(0x3fffc000ULL, 0x4000, win, 0, 0));  /* guest RAM */
+    assert(!hv_pci_bar_placement_ok(0x690000000ULL, 0x4000, win, 0, 0)); /* the ECAM */
+    assert(!hv_pci_bar_placement_ok(0xfffffffffffff000ULL, 0x4000, win, 0, 0)); /* wraps */
+    assert(!hv_pci_bar_placement_ok(0x401000000ULL, 0, win, 0, 0));
+    /* the NVMe BAR0 (16 MiB at the window base) */
+    assert(!hv_pci_bar_placement_ok(win, 0x4000, win, win, HV_PCI_NVME_BAR0_SIZE));
+    assert(!hv_pci_bar_placement_ok(0x400ffc000ULL, 0x4000, win, win, HV_PCI_NVME_BAR0_SIZE));
+    assert(hv_pci_bar_placement_ok(0x401000000ULL, 0x4000, win, win, HV_PCI_NVME_BAR0_SIZE));
+    assert(hv_pci_bar_placement_ok(win, HV_PCI_NVME_BAR0_SIZE, win, 0x401000000ULL, 0x4000));
+
     puts("hv_pci_state_test: ok");
     return 0;
 }

@@ -23,6 +23,7 @@
  */
 #include "hv_vnet.h"
 #include "hv_guest_ram.h"
+#include "hv_pci_state.h"
 
 #ifdef VNET_HOST_TEST
 #include "vnet_host_test.h"
@@ -64,6 +65,10 @@
 #define CAP_NOTIFY 2
 #define CAP_ISR    3
 #define CAP_DEVICE 4
+#define CAP_PCI_CFG 5
+/* virtio_pci_cfg_cap (4.1.4.9): a config-space window onto the BAR, after the notify cap */
+#define PCICFG_AT  0x84
+#define PCICFG_LEN 20
 
 /* features */
 #define F_MAC       BIT(5)
@@ -114,6 +119,10 @@ static struct {
     u32 bar_lo, bar_hi;
     u8 intr_line;
     u64 bar_base; /* 0 = BAR trap not armed */
+    u64 bar_refused; /* last address refused (logged once) */
+    /* VIRTIO_PCI_CAP_PCI_CFG window: cap.bar, cap.offset, cap.length, pci_cfg_data */
+    u8 pcicfg_bar;
+    u32 pcicfg_off, pcicfg_len, pcicfg_data;
     /* virtio */
     u32 dev_feat_sel, drv_feat_sel;
     u64 drv_features;
@@ -592,11 +601,9 @@ static u64 devcfg_read(u32 off, u32 bytes)
     return v;
 }
 
-static bool handle_vnet_bar(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
+/* one access of `bytes` at BAR offset `off`: the BAR trap and the PCI_CFG window */
+static void bar_access(u32 off, u64 *val, bool write, u32 bytes)
 {
-    UNUSED(ctx);
-    u32 off = addr - vn.bar_base;
-    u32 bytes = 1u << width;
     if (off < OFF_COMMON + LEN_COMMON) { /* OFF_COMMON is 0 */
         if (write)
             common_write(off - OFF_COMMON, *val, bytes);
@@ -604,7 +611,7 @@ static bool handle_vnet_bar(struct exc_info *ctx, u64 addr, u64 *val, bool write
             *val = common_read(off - OFF_COMMON, bytes);
     } else if (off >= OFF_ISR && off < OFF_ISR + LEN_ISR) {
         if (write)
-            return true;
+            return;
         /* reading the ISR status acknowledges it (4.1.4.5) */
         *val = off == OFF_ISR ? __atomic_exchange_n(&vn.isr, 0, __ATOMIC_ACQ_REL) : 0;
     } else if (off >= OFF_DEVCFG && off < OFF_DEVCFG + LEN_DEVCFG) {
@@ -622,7 +629,50 @@ static bool handle_vnet_bar(struct exc_info *ctx, u64 addr, u64 *val, bool write
     } else if (!write) {
         *val = 0;
     }
+}
+
+static bool handle_vnet_bar(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
+{
+    UNUSED(ctx);
+    bar_access(addr - vn.bar_base, val, write, 1u << width);
     return true;
+}
+
+/*
+ * pci_cfg_data of the VIRTIO_PCI_CAP_PCI_CFG capability (4.1.4.9.1): a write performs a
+ * write of cap.length bytes at cap.offset of BAR cap.bar, a read performs the read and
+ * returns its bytes. Only BAR 0 exists; a length other than 1, 2 or 4, or an offset that
+ * is not a multiple of it (the driver MUST NOT), does nothing and reads 0.
+ */
+static bool pcicfg_valid(void)
+{
+    u32 l = vn.pcicfg_len;
+    return vn.pcicfg_bar == 0 && (l == 1 || l == 2 || l == 4) && !(vn.pcicfg_off & (l - 1)) &&
+           vn.pcicfg_off < VNET_BAR_SIZE;
+}
+
+static u32 pcicfg_width(u32 l)
+{
+    return l == 4 ? 2 : l == 2 ? 1 : 0;
+}
+
+static u32 pcicfg_data_read(void)
+{
+    if (!pcicfg_valid())
+        return 0;
+    u64 v = 0;
+    bar_access(vn.pcicfg_off, &v, false, 1u << pcicfg_width(vn.pcicfg_len));
+    return (u32)v;
+}
+
+static void pcicfg_data_write(u32 data)
+{
+    vn.pcicfg_data = data;
+    if (!pcicfg_valid())
+        return;
+    u32 l = vn.pcicfg_len;
+    u64 v = l == 4 ? data : data & ((1u << (8 * l)) - 1);
+    bar_access(vn.pcicfg_off, &v, true, l);
 }
 
 /* ---------- PCI config space of 00:01.0 ---------- */
@@ -632,22 +682,58 @@ static u64 bar_addr(void)
     return ((u64)vn.bar_hi << 32) | (vn.bar_lo & ~(u32)(VNET_BAR_SIZE - 1));
 }
 
+/*
+ * Where the BAR may decode: inside the host bridge's MMIO window (hv_pci_init's BAR window,
+ * HV_PCI_BAR_WINDOW_SIZE as the DSDT PCI0 _CRS gives the OS) and clear of the NVMe
+ * function's armed BAR0. A real root port forwards nothing outside its window; here a
+ * stage-2 hook anywhere else would replace guest RAM, the ECAM trap or the NVMe trap, and
+ * its later unmap would leave a hole there.
+ */
+static bool bar_placement_ok(u64 addr)
+{
+    struct hv_pci_state ps;
+    if (!hv_pci_state_get(&ps))
+        return false;
+    return hv_pci_bar_placement_ok(addr, VNET_BAR_SIZE, ps.bar_window_base,
+                                   ps.bar_mapped ? ps.bar0_base : 0,
+                                   ps.bar_mapped ? HV_PCI_NVME_BAR0_SIZE : 0);
+}
+
+/* drop our trap, unless the NVMe BAR has since been armed over it (its hook replaced ours) */
+static void bar_unmap(void)
+{
+    struct hv_pci_state ps;
+    bool nvme_over = hv_pci_state_get(&ps) && ps.bar_mapped &&
+                     !hv_pci_bar_placement_ok(vn.bar_base, VNET_BAR_SIZE, vn.bar_base,
+                                              ps.bar0_base, HV_PCI_NVME_BAR0_SIZE);
+    if (!nvme_over)
+        hv_unmap(vn.bar_base, VNET_BAR_SIZE);
+    vn.bar_base = 0;
+}
+
 static void bar_reeval(void)
 {
     u64 addr = bar_addr();
     bool sizing = vn.bar_hi == 0xffffffff ||
                   (vn.bar_lo & ~(u32)(VNET_BAR_SIZE - 1)) == ~(u32)(VNET_BAR_SIZE - 1);
     bool want = (vn.command & CMD_MEM_SPACE) && addr && !sizing;
+    if (want && !bar_placement_ok(addr)) {
+        if (vn.bar_refused != addr)
+            printf("vnet: BAR0 at 0x%lx refused (outside the PCI window or over the NVMe "
+                   "BAR): not decoded\n",
+                   (unsigned long)addr);
+        vn.bar_refused = addr;
+        want = false;
+    }
     if (want && vn.bar_base != addr) {
         if (vn.bar_base)
-            hv_unmap(vn.bar_base, VNET_BAR_SIZE);
+            bar_unmap();
         vn.bar_base = addr;
         hv_map_hook(addr, handle_vnet_bar, VNET_BAR_SIZE);
         printf("vnet: BAR0 at 0x%lx (virtio-net 00:01.0, INTA -> vINTID %u)\n",
                (unsigned long)addr, vnet_vintid());
     } else if (!want && vn.bar_base) {
-        hv_unmap(vn.bar_base, VNET_BAR_SIZE);
-        vn.bar_base = 0;
+        bar_unmap();
     }
 }
 
@@ -661,8 +747,17 @@ static u32 cap_dword(u32 reg)
         {0x40, 0x50, 16, CAP_COMMON, OFF_COMMON, LEN_COMMON},
         {0x50, 0x60, 16, CAP_ISR, OFF_ISR, LEN_ISR},
         {0x60, 0x70, 16, CAP_DEVICE, OFF_DEVCFG, LEN_DEVCFG},
-        {0x70, 0x00, 20, CAP_NOTIFY, OFF_NOTIFY, LEN_NOTIFY},
+        {0x70, PCICFG_AT, 20, CAP_NOTIFY, OFF_NOTIFY, LEN_NOTIFY},
     };
+    if (reg >= PCICFG_AT && reg < PCICFG_AT + PCICFG_LEN) {
+        switch (reg - PCICFG_AT) {
+            case 0x0: return 0x09 | (PCICFG_LEN << 16) | (CAP_PCI_CFG << 24); /* last cap */
+            case 0x4: return vn.pcicfg_bar; /* bar, id 0, padding */
+            case 0x8: return vn.pcicfg_off;
+            case 0xc: return vn.pcicfg_len;
+            default: return vn.pcicfg_data; /* 0x10: the data register as last accessed */
+        }
+    }
     for (u32 i = 0; i < ARRAY_SIZE(caps); i++) {
         if (reg < caps[i].at || reg >= caps[i].at + caps[i].len)
             continue;
@@ -691,12 +786,15 @@ u32 hv_vnet_cfg_read(u32 reg)
         case 0x34: return 0x40; /* capabilities */
         case 0x3c: return (0x01 << 8) | vn.intr_line; /* INTA */
     }
-    return reg >= 0x40 && reg < 0x84 ? cap_dword(reg) : 0;
+    if (reg == PCICFG_AT + 0x10) /* pci_cfg_data: performs the BAR read */
+        return vn.pcicfg_data = pcicfg_data_read();
+    return reg >= 0x40 && reg < PCICFG_AT + PCICFG_LEN ? cap_dword(reg) : 0;
 }
 
 void hv_vnet_cfg_write(u32 reg, u32 boff, u32 bytes, u64 data)
 {
-    u32 cur = hv_vnet_cfg_read(reg);
+    /* (pci_cfg_data: merge into the stored bytes; reading it would perform a BAR read) */
+    u32 cur = reg == PCICFG_AT + 0x10 ? vn.pcicfg_data : hv_vnet_cfg_read(reg);
     u32 mask = bytes >= 4 ? 0xffffffffu : (((1u << (bytes * 8)) - 1) << (boff * 8));
     u32 v = (cur & ~mask) | ((u32)(data << (boff * 8)) & mask);
     switch (reg) {
@@ -715,6 +813,18 @@ void hv_vnet_cfg_write(u32 reg, u32 boff, u32 bytes, u64 data)
         case 0x3c:
             vn.intr_line = v & 0xff;
             break;
+        case PCICFG_AT + 0x4:
+            vn.pcicfg_bar = v & 0xff;
+            break;
+        case PCICFG_AT + 0x8:
+            vn.pcicfg_off = v;
+            break;
+        case PCICFG_AT + 0xc:
+            vn.pcicfg_len = v;
+            break;
+        case PCICFG_AT + 0x10: /* the first cap.length bytes go to the BAR */
+            pcicfg_data_write(v);
+            break;
     }
 }
 
@@ -728,7 +838,7 @@ bool hv_vnet_present(void)
 void hv_vnet_init(const u8 mac[6])
 {
     if (vn.bar_base)
-        hv_unmap(vn.bar_base, VNET_BAR_SIZE);
+        bar_unmap();
     memset(&vn, 0, sizeof(vn));
     memcpy(vn.mac, mac, 6);
     device_reset();
