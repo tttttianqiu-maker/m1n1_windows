@@ -8,6 +8,7 @@
 #include "hv_adt_window.h"
 #include "hv_dchid.h"
 #include "hv_mtp.h"
+#include "hv_pmp.h"
 #include "hv_tick_policy.h"
 #include "hv_runtime_diag.h"
 #include "hv_wfx_policy.h"
@@ -435,6 +436,11 @@ void hv_start(void *entry, u64 regs[4])
      * Done here and not in hv_init(): it can take a few seconds, longer than the proxy
      * reply timeout, and P_HV_START does not reply until the guest exits anyway.
      */
+    /*
+     * `j613 pmp` (off by default): the T8122 PMP start, before any other coprocessor and the
+     * guest, so the display floors and DISP/ANS requests are in place first (hv_pmp.c).
+     */
+    hv_pmp_start();
     if (!hv_dchid_mtp_disabled())
         hv_mtp_init();
     hv_dchid_init(); /* maps AVHD even when the MTP failed; checks hv_mtp_running() */
@@ -1536,6 +1542,7 @@ void hv_tick(struct exc_info *ctx)
 {
     hv_wdt_pet();
     hv_mtp_poll();
+    hv_pmp_poll();
     hv_dchid_poll();
     hv_battery_poll();
     hv_lid_poll();

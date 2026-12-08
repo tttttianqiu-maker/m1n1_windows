@@ -15,6 +15,7 @@
 #include "hv_battery.h"
 #include "hv_lid.h"
 #include "hv_sensors.h"
+#include "hv_pmp.h"
 #include "hv_usb_hotplug.h"
 #include "hv_usbio.h"
 #include "hv_kbdlight.h"
@@ -559,6 +560,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_SENSORS:
             /* `j613 sensors`: 0 off, 1 SMC sensors read-only -> AVHD +0x200 */
             reply->retval = hv_sensors_set_mode(request->args[0]);
+            break;
+        case P_HV_PMP_MODE:
+            /* `j613 pmp`: 0 off, 1 probe, 2 start, 3 start + CPU memory floor (hv_pmp.c) */
+            reply->retval = hv_pmp_set_mode(request->args[0]);
             break;
         case P_HV_KBD_BACKLIGHT:
             reply->retval = hv_kbdlight_setup(request->args[0]) == 0;

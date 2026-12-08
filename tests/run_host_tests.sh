@@ -74,6 +74,7 @@ lid_proto_test
 sensor_proto_test
 mcc_check_test
 bt_pci_probe_test
+pmp_t8122_test
 "
 
 # rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
@@ -341,6 +342,10 @@ for name in "$@"; do
         bt_pci_probe_test)
             definitions="-DBT_PCI_PROBE_HOST_TEST"
             sources="$sources src/bt_pci_probe.c"
+            ;;
+        pmp_t8122_test)
+            definitions="-DPMP_T8122_HOST_TEST"
+            sources="$sources src/pmp_t8122.c"
             ;;
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"
