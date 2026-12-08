@@ -63,3 +63,14 @@ bool hv_pci_bar64_programmed(uint32_t lo, uint32_t hi, uint64_t size, uint64_t *
         *addr = base;
     return true;
 }
+
+bool hv_pci_bar_placement_ok(uint64_t base, uint64_t size, uint64_t window, uint64_t other,
+                             uint64_t other_size)
+{
+    if (!size || base < window || base - window > HV_PCI_BAR_WINDOW_SIZE ||
+        size > HV_PCI_BAR_WINDOW_SIZE - (base - window))
+        return false;
+    if (other_size && base < other + other_size && other < base + size)
+        return false;
+    return true;
+}
