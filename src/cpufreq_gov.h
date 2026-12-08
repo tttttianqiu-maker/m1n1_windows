@@ -41,6 +41,10 @@ typedef uint64_t u64;
  *  - fail safe: no sensor at all, or FAIL_CYCLES bad reads in a row (a sensor that
  *    answered at start missing or implausible) -> caps E 3 / P 4 until GOOD_CYCLES
  *    clean reads in a row. A sensor hot enough to trip still counts in a bad cycle.
+ *  - read pause: a slow SMC read (the caller times the key reads only) or STOP_BAD_CYCLES
+ *    bad cycles in a row -> fail safe at once and no reads for PAUSE_CYCLES thermal
+ *    periods (60 s), doubled per stop in a row up to MAX_PAUSE_CYCLES (10 min); then reads
+ *    resume and GOOD_CYCLES clean ones lift the fail safe (and reset the doubling).
  */
 
 #define CPUFREQ_GOV_E        0
@@ -63,6 +67,9 @@ typedef uint64_t u64;
 #define CPUFREQ_GOV_E_CONTROL_CAP   3 /* Linux J613 cooling map: E capped at state 3 */
 #define CPUFREQ_GOV_FAIL_CYCLES     2
 #define CPUFREQ_GOV_GOOD_CYCLES     3
+#define CPUFREQ_GOV_STOP_BAD_CYCLES 30  /* bad cycles in a row: pause the reads */
+#define CPUFREQ_GOV_PAUSE_CYCLES    30  /* thermal periods without reads after a stop (60 s) */
+#define CPUFREQ_GOV_MAX_PAUSE       300 /* longest pause (10 min) */
 
 enum cpufreq_gov_level {
     CPUFREQ_GOV_NORMAL = 0,   /* caps rising or at max */
@@ -88,8 +95,11 @@ struct cpufreq_gov {
     bool failsafe;   /* caps limited to failsafe_state */
     bool no_sensors; /* failsafe for good: nothing answered at start */
     u32 bad_cycles, good_cycles;
-    u32 present; /* sensors that answered at start (bit i = sensor i) */
-    u32 ok;      /* sensors read plausibly in the last sample */
+    u32 pause;       /* thermal periods left without SMC reads */
+    u32 stop_streak; /* read stops since the fail safe was last lifted */
+    u32 stops;       /* read stops in all (log) */
+    u32 present;     /* sensors that answered at start (bit i = sensor i) */
+    u32 ok;          /* sensors read plausibly in the last sample */
     s32 dc[CPUFREQ_GOV_SENSORS];
     s32 hottest_dc; /* of the ok ones in the last sample; 0 = none */
     u32 hottest;    /* sensor index of hottest_dc */
@@ -134,6 +144,20 @@ void cpufreq_gov_applied(struct cpufreq_gov *g, u32 cluster, u32 state);
  * caps with cpufreq_gov_load() (or cpufreq_gov_clamp()) right away.
  */
 u32 cpufreq_gov_thermal(struct cpufreq_gov *g, u32 ok, const s32 dc[CPUFREQ_GOV_SENSORS]);
+
+/*
+ * Before a thermal period: true = read the sensors now and call cpufreq_gov_thermal();
+ * false = reads are paused (counts the pause down; the caps and the fail safe hold).
+ */
+bool cpufreq_gov_read_due(struct cpufreq_gov *g);
+
+/*
+ * After cpufreq_gov_thermal() of a read: slow = the key reads took longer than the
+ * caller's limit. Returns true when reads now pause (fail safe forced on, *pause_cycles
+ * = the pause); the fail safe lifts again only after GOOD_CYCLES clean reads once the
+ * pause is over.
+ */
+bool cpufreq_gov_read_done(struct cpufreq_gov *g, bool slow, u32 *pause_cycles);
 
 /* Targets with only the caps applied (no load decision): for right after a thermal step. */
 u32 cpufreq_gov_clamp(struct cpufreq_gov *g, u32 target[CPUFREQ_GOV_CLUSTERS]);

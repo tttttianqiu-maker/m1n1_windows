@@ -21,10 +21,13 @@ smc_dev_t *smc_init(void);
 void smc_shutdown(smc_dev_t *smc);
 
 /*
- * Keep one session booted (J613 lid/power button, hv_lid.c): while it is open,
- * smc_init() returns it and smc_shutdown() of it does nothing, so the battery, GPIO and
- * Wi-Fi users share it instead of re-booting the endpoint. One caller context only (the
- * hypervisor tick / proxy CPU), like every other SMC user.
+ * Keep one session booted (J613 lid/power button, hv_lid.c; CPU governor auto mode,
+ * hv_cpufreq.c): while it is open, smc_init() returns it and smc_shutdown() of it does
+ * nothing, so the battery, GPIO and Wi-Fi users share it instead of re-booting the
+ * endpoint. Reference counted: every smc_keep_open() that returns a session needs one
+ * smc_close_kept(); the last one quiesces it. A session lock (smc.c smc_lock, recursive
+ * per CPU) is held from smc_init() to smc_shutdown() and around every command/poll, so
+ * two CPUs never drive the SMC mailbox at once.
  */
 smc_dev_t *smc_keep_open(void);
 void smc_close_kept(void);

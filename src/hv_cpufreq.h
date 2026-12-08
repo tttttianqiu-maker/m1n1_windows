@@ -42,7 +42,7 @@ enum {
 #define HV_CPUFREQ_F_CRITICAL   (1u << 10)
 #define HV_CPUFREQ_F_CONTROL    (1u << 11)
 #define HV_CPUFREQ_F_HOLD       (1u << 12)
-#define HV_CPUFREQ_F_NO_THERMAL (1u << 13) /* SMC reads stopped (slow or failing) */
+#define HV_CPUFREQ_F_NO_THERMAL (1u << 13) /* SMC reads paused (slow/failing) or no sensor */
 
 /* 1 = accepted, 0 = bad mode or not a T8122 */
 int hv_cpufreq_set_mode(u32 mode);

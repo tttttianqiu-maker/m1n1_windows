@@ -364,6 +364,114 @@ static void test_partial_sensor_set(void)
     assert(g.failsafe);
 }
 
+/* one thermal period the way hv_cpufreq.c runs it; returns true when it read */
+static bool period(struct cpufreq_gov *g, u32 ok, s32 t, bool slow, bool *stopped)
+{
+    *stopped = false;
+    if (!cpufreq_gov_read_due(g))
+        return false;
+    thermal(g, ok, t);
+    u32 pause = 0;
+    *stopped = cpufreq_gov_read_done(g, slow, &pause);
+    if (*stopped) {
+        u32 target[CPUFREQ_GOV_CLUSTERS];
+        u32 changed = cpufreq_gov_clamp(g, target);
+        for (u32 c = 0; c < CPUFREQ_GOV_CLUSTERS; c++)
+            if (changed & (1u << c))
+                cpufreq_gov_applied(g, c, target[c]);
+        assert(pause == g->pause);
+    }
+    return true;
+}
+
+static void test_slow_read_pauses_then_recovers(void)
+{
+    struct cpufreq_gov g;
+    bool stopped;
+    cpufreq_gov_init_t8122(&g, 5, 6, ALL);
+    window(&g, 1000, 1000);
+    assert(g.cur[P] == 20);
+
+    /* a fast clean read changes nothing */
+    assert(period(&g, ALL, 600, false, &stopped) && !stopped && !g.failsafe);
+    /* a slow read with good values: fail safe at once, reads paused 30 periods */
+    assert(period(&g, ALL, 600, true, &stopped) && stopped);
+    assert(g.failsafe && g.pause == CPUFREQ_GOV_PAUSE_CYCLES && g.stops == 1);
+    assert(g.cur[E] == 3 && g.cur[P] == 4);
+    for (u32 i = 0; i < CPUFREQ_GOV_PAUSE_CYCLES; i++) {
+        assert(!period(&g, ALL, 600, false, &stopped));
+        window(&g, 1000, 1000);
+        assert(g.cur[E] == 3 && g.cur[P] == 4); /* the pause holds the fail safe */
+    }
+    /* reads resume: GOOD_CYCLES clean ones lift it */
+    for (u32 i = 0; i < CPUFREQ_GOV_GOOD_CYCLES; i++) {
+        assert(g.failsafe);
+        assert(period(&g, ALL, 600, false, &stopped) && !stopped);
+    }
+    assert(!g.failsafe && g.stop_streak == 0);
+    window(&g, 1000, 1000);
+    assert(g.cur[E] == 7 && g.cur[P] == 20);
+}
+
+static void test_bad_cycles_pause_with_backoff(void)
+{
+    struct cpufreq_gov g;
+    bool stopped;
+    u32 expect = CPUFREQ_GOV_PAUSE_CYCLES;
+    cpufreq_gov_init_t8122(&g, 5, 6, ALL);
+
+    for (u32 stop = 1; stop <= 6; stop++) {
+        /* STOP_BAD_CYCLES failed reads in a row -> a pause */
+        for (u32 i = 1; i <= CPUFREQ_GOV_STOP_BAD_CYCLES; i++) {
+            assert(period(&g, 0, 0, false, &stopped));
+            assert(stopped == (i == CPUFREQ_GOV_STOP_BAD_CYCLES));
+            assert(g.failsafe || i < CPUFREQ_GOV_FAIL_CYCLES);
+        }
+        assert(g.pause == expect && g.stops == stop && g.bad_cycles == 0);
+        while (g.pause)
+            assert(!period(&g, ALL, 600, false, &stopped));
+        expect = expect * 2 > CPUFREQ_GOV_MAX_PAUSE ? CPUFREQ_GOV_MAX_PAUSE : expect * 2;
+    }
+    assert(g.pause == 0 && expect == CPUFREQ_GOV_MAX_PAUSE);
+
+    /* sensors back: the fail safe lifts and the back-off starts over */
+    for (u32 i = 0; i < CPUFREQ_GOV_GOOD_CYCLES; i++)
+        period(&g, ALL, 600, false, &stopped);
+    assert(!g.failsafe && g.stop_streak == 0);
+    period(&g, ALL, 600, true, &stopped);
+    assert(stopped && g.pause == CPUFREQ_GOV_PAUSE_CYCLES);
+}
+
+static void test_good_slow_reads_never_lift(void)
+{
+    struct cpufreq_gov g;
+    bool stopped;
+    cpufreq_gov_init_t8122(&g, 5, 6, ALL);
+    /* every read clean but slow: fail safe on through every pause */
+    for (int i = 0; i < 2000; i++) {
+        period(&g, ALL, 600, true, &stopped);
+        assert(g.failsafe);
+        assert(cpufreq_gov_cap(&g, E) <= 3 && cpufreq_gov_cap(&g, P) <= 4);
+    }
+    assert(g.stops > 1 && g.stop_streak == g.stops);
+}
+
+static void test_hot_read_while_stopping(void)
+{
+    struct cpufreq_gov g;
+    bool stopped;
+    cpufreq_gov_init_t8122(&g, 5, 6, ALL);
+    window(&g, 1000, 1000);
+    /* a slow read that saw >= 105 C still goes critical before the pause */
+    period(&g, ALL, 1060, true, &stopped);
+    assert(stopped && g.critical && g.cur[E] == 1 && g.cur[P] == 1);
+    while (g.pause)
+        period(&g, ALL, 500, false, &stopped);
+    assert(g.critical); /* nothing read during the pause releases it */
+    period(&g, ALL, 500, false, &stopped);
+    assert(!g.critical && g.failsafe);
+}
+
 /* a long mixed run: the cap is never exceeded after any thermal sample */
 static void test_cap_invariant(void)
 {
@@ -406,6 +514,10 @@ int main(void)
     test_failsafe_hot_sensor_in_bad_cycle();
     test_failsafe_without_sensors();
     test_partial_sensor_set();
+    test_slow_read_pauses_then_recovers();
+    test_bad_cycles_pause_with_backoff();
+    test_good_slow_reads_never_lift();
+    test_hot_read_while_stopping();
     test_cap_invariant();
     puts("cpufreq_gov_test: ok");
     return 0;

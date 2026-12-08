@@ -175,8 +175,10 @@ u32 cpufreq_gov_thermal(struct cpufreq_gov *g, u32 ok, const s32 dc[CPUFREQ_GOV_
             g->failsafe = true;
     } else {
         g->bad_cycles = 0;
-        if (g->failsafe && ++g->good_cycles >= CPUFREQ_GOV_GOOD_CYCLES)
+        if (g->failsafe && ++g->good_cycles >= CPUFREQ_GOV_GOOD_CYCLES) {
             g->failsafe = false;
+            g->stop_streak = 0;
+        }
     }
     if (g->no_sensors)
         g->failsafe = true;
@@ -219,6 +221,34 @@ u32 cpufreq_gov_thermal(struct cpufreq_gov *g, u32 ok, const s32 dc[CPUFREQ_GOV_
         cpufreq_gov_cap(g, CPUFREQ_GOV_P) != old_cap_p)
         ev |= CPUFREQ_GOV_EV_CAP;
     return ev;
+}
+
+bool cpufreq_gov_read_due(struct cpufreq_gov *g)
+{
+    if (!g->pause)
+        return true;
+    g->pause--;
+    return false;
+}
+
+bool cpufreq_gov_read_done(struct cpufreq_gov *g, bool slow, u32 *pause_cycles)
+{
+    if (!slow && g->bad_cycles < CPUFREQ_GOV_STOP_BAD_CYCLES)
+        return false;
+    u32 pause = CPUFREQ_GOV_PAUSE_CYCLES;
+    for (u32 i = 0; i < g->stop_streak && pause < CPUFREQ_GOV_MAX_PAUSE; i++)
+        pause *= 2;
+    if (pause > CPUFREQ_GOV_MAX_PAUSE)
+        pause = CPUFREQ_GOV_MAX_PAUSE;
+    g->pause = pause;
+    g->stop_streak++;
+    g->stops++;
+    g->failsafe = true;
+    g->good_cycles = 0;
+    g->bad_cycles = 0; /* counted afresh once the reads resume */
+    if (pause_cycles)
+        *pause_cycles = pause;
+    return true;
 }
 
 u32 cpufreq_gov_busy_pm(u64 idle_prev, u64 idle_now, u64 window)

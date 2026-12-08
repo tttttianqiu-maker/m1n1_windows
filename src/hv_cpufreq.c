@@ -11,9 +11,12 @@
  *         - load: every CPU's time in EL2's WFI for the guest (WFI trap, PSCI CPU_SUSPEND,
  *           CPU_OFF) over a 50 ms window; per cluster the busiest started CPU (MPIDR Aff2
  *           = 1 is a P core, as hv_psci.c builds it from the ADT cluster-type);
- *         - temperature: the six CPU die keys from the SMC every 2 s, read-only, with the
- *           same boot/read/quiesce pattern as hv_battery.c (a session kept by `j613 lid
- *           on` is shared);
+ *         - temperature: the six CPU die keys from the SMC every 2 s, read-only, through
+ *           one SMC session kept booted for the governor's lifetime (smc_keep_open, shared
+ *           with `j613 lid on`; released on the next mode change). A read is never left
+ *           without a reader (EXP-20261108-045/046): this governor reads every 2 s. Only
+ *           the key reads are timed; a slow one, or 30 bad cycles in a row, pauses the
+ *           reads (fail safe, 60 s doubling to 10 min) and 3 clean reads lift it again;
  *         - decisions: cpufreq_gov.c (host-tested); the register write is cpufreq.c's
  *           (CLUSTER_PSTATE DESIRED1 + SET, wait BUSY), at most one per cluster per window.
  * Nothing is written to the SMC, NVRAM or firmware. The PMP firmware's own die control
@@ -28,8 +31,7 @@
 #include "utils.h"
 
 #define CF_SUMMARY_MS     10000
-#define CF_SLOW_US        250000 /* one SMC cycle this long: thermal reads stop (fail safe) */
-#define CF_MAX_BAD_CYCLES 30     /* bad SMC cycles in a row: reads stop (fail safe) */
+#define CF_SLOW_US        250000 /* six key reads this long: reads pause (fail safe) */
 #define CF_LOGGED_CHANGES 16     /* the first P-state writes are logged one by one */
 
 extern bool hv_started_cpus[MAX_CPUS];
@@ -46,7 +48,7 @@ static volatile bool cf_account;
 
 static u32 cf_mode;
 static bool cf_started, cf_gave_up;
-static bool cf_thermal_stopped;
+static smc_dev_t *cf_smc; /* auto: our reference on the kept SMC session */
 static u32 cf_present;
 static struct cpufreq_gov gov;
 static u64 cf_win_start, cf_win_ticks, cf_next_thermal, cf_next_summary, cf_boot;
@@ -121,7 +123,7 @@ static void cf_publish(void)
             flags |= HV_CPUFREQ_F_CONTROL;
         if (gov.level == CPUFREQ_GOV_HOLD)
             flags |= HV_CPUFREQ_F_HOLD;
-        if (cf_thermal_stopped)
+        if (gov.pause || !cf_present)
             flags |= HV_CPUFREQ_F_NO_THERMAL;
     }
     r[HV_CPUFREQ_R_MODE] = flags;
@@ -165,10 +167,13 @@ u32 hv_cpufreq_reg(u64 offset)
 
 /* ---------- SMC ---------- */
 
-/* Read the sensors in `want` (bits); ok bits and values out. False when the SMC is absent. */
+/*
+ * Read the sensors in `want` (bits) through the kept session; ok bits and values out.
+ * False without a session. No boot here, so the time this takes is the key reads alone.
+ */
 static bool cf_read_sensors(u32 want, u32 *ok, s32 dc[CPUFREQ_GOV_SENSORS], u32 raw[])
 {
-    smc_dev_t *smc = smc_init();
+    smc_dev_t *smc = cf_smc;
 
     *ok = 0;
     if (!smc)
@@ -185,7 +190,6 @@ static bool cf_read_sensors(u32 want, u32 *ok, s32 dc[CPUFREQ_GOV_SENSORS], u32 
         if (cpufreq_gov_float_to_dc(bits, &dc[i]))
             *ok |= 1u << i;
     }
-    smc_shutdown(smc);
     return true;
 }
 
@@ -228,37 +232,40 @@ static void cf_thermal_cycle(void)
 {
     u32 ok = 0;
     s32 dc[CPUFREQ_GOV_SENSORS];
-    u64 t0 = get_ticks();
+    u64 us = 0;
 
+    if (!cpufreq_gov_read_due(&gov)) {
+        if (!gov.pause)
+            printf("cpufreq: SMC temperature reads resume at %lu s (fail safe until %u clean "
+                   "reads)\n",
+                   cf_secs(), CPUFREQ_GOV_GOOD_CYCLES);
+        return; /* paused: caps and fail safe hold */
+    }
     memset(dc, 0, sizeof(dc));
-    if (!cf_thermal_stopped && cf_present) {
+    if (cf_present) {
+        u64 t0 = get_ticks();
         cf_read_sensors(cf_present, &ok, dc, NULL);
-        u64 us = ticks_to_usecs(get_ticks() - t0);
+        us = ticks_to_usecs(get_ticks() - t0); /* the key reads only: the session stays up */
         if (us > cf_max_cycle_us) {
             cf_max_cycle_us = us;
             if (gov.samples)
                 printf("cpufreq: slowest SMC temperature read so far %lu us\n", (unsigned long)us);
         }
-        if (us > CF_SLOW_US) {
-            cf_thermal_stopped = true;
-            printf("cpufreq: one SMC read took %lu us (> %u): temperature reads stopped, "
-                   "clocks held at the fail-safe cap\n",
-                   (unsigned long)us, CF_SLOW_US);
-        }
     }
 
     u32 ev = cpufreq_gov_thermal(&gov, ok, dc); /* ok is 0 when nothing was read */
-    if (cf_thermal_stopped && !gov.failsafe) {
-        /* no reads at all from here on: fail safe at once and for good */
-        gov.failsafe = true;
-        gov.no_sensors = true;
-        ev |= CPUFREQ_GOV_EV_FAILSAFE;
-    }
-    if (!cf_thermal_stopped && gov.bad_cycles >= CF_MAX_BAD_CYCLES) {
-        cf_thermal_stopped = true;
-        printf("cpufreq: %u bad SMC temperature reads in a row: reads stopped, clocks held at "
-               "the fail-safe cap\n",
-               gov.bad_cycles);
+    u32 bad = gov.bad_cycles, pause = 0;
+    if (cf_present && cpufreq_gov_read_done(&gov, us > CF_SLOW_US, &pause)) {
+        if (us > CF_SLOW_US)
+            printf("cpufreq: SMC temperature reads took %lu us (> %u): ", (unsigned long)us,
+                   CF_SLOW_US);
+        else
+            printf("cpufreq: %u bad SMC temperature reads in a row: ", bad);
+        printf("FAIL SAFE, reads paused for %u s (stop %u), caps E %u MHz P %u MHz\n",
+               pause * CPUFREQ_GOV_THERMAL_MS / 1000, gov.stops,
+               cpufreq_gov_mhz(&gov, CPUFREQ_GOV_E, cpufreq_gov_cap(&gov, CPUFREQ_GOV_E)),
+               cpufreq_gov_mhz(&gov, CPUFREQ_GOV_P, cpufreq_gov_cap(&gov, CPUFREQ_GOV_P)));
+        ev &= ~CPUFREQ_GOV_EV_FAILSAFE; /* logged just now */
     }
     if (ev & CPUFREQ_GOV_EV_FAILSAFE) {
         if (gov.failsafe)
@@ -312,8 +319,12 @@ static void cf_reset(void)
 {
     cf_account = false;
     sysop("dmb ish");
+    if (cf_smc) {
+        smc_close_kept(); /* our reference; the last user quiesces the session */
+        cf_smc = NULL;
+    }
     memset(cf_cpus, 0, sizeof(cf_cpus));
-    cf_started = cf_gave_up = cf_thermal_stopped = false;
+    cf_started = cf_gave_up = false;
     cf_present = 0;
     cf_changes = cf_write_fails = 0;
     cf_max_cycle_us = 0;
@@ -343,16 +354,25 @@ int hv_cpufreq_set_mode(u32 mode)
         return 1;
     }
 
-    /* auto: which die sensors answer (read-only), before the guest exists */
+    /* auto: one SMC session for the governor's lifetime, then which die sensors answer
+       (read-only), before the guest exists */
     u32 ok = 0, raw[CPUFREQ_GOV_SENSORS];
     s32 dc[CPUFREQ_GOV_SENSORS];
     u64 t0 = get_ticks();
+    cf_smc = smc_keep_open();
+    u64 boot_us = ticks_to_usecs(get_ticks() - t0);
     memset(raw, 0, sizeof(raw));
+    t0 = get_ticks();
     bool smc = cf_read_sensors((1u << CPUFREQ_GOV_SENSORS) - 1, &ok, dc, raw);
     u64 us = ticks_to_usecs(get_ticks() - t0);
     cf_present = ok;
     if (!smc)
         printf("cpufreq: auto: SMC unavailable\n");
+    if (cf_smc && !ok) {
+        /* nothing to read: do not keep the endpoint booted for nobody */
+        smc_close_kept();
+        cf_smc = NULL;
+    }
     for (u32 i = 0; i < CPUFREQ_GOV_SENSORS; i++) {
         if (ok & (1u << i))
             printf("cpufreq: sensor %s %d.%d C\n", cpufreq_gov_t8122_keys[i], DC_ARGS(dc[i]));
@@ -361,9 +381,9 @@ int hv_cpufreq_set_mode(u32 mode)
                    raw[i]);
     }
     printf("cpufreq: auto: governor armed (load every %u ms, %u/%u die sensors every %u ms, "
-           "SMC read-only, setup %lu us)%s\n",
+           "SMC read-only, session kept, open %lu us, reads %lu us)%s\n",
            CPUFREQ_GOV_WINDOW_MS, cf_count(ok), CPUFREQ_GOV_SENSORS, CPUFREQ_GOV_THERMAL_MS,
-           (unsigned long)us,
+           (unsigned long)boot_us, (unsigned long)us,
            ok ? "" : "; NO sensor: it stays at the fail-safe cap E 1476 / P 1596 MHz");
     return 1;
 }
