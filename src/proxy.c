@@ -12,6 +12,7 @@
 #include "hv.h"
 #include "hv_battery.h"
 #include "hv_lid.h"
+#include "hv_cpufreq.h"
 #include "hv_usb_hotplug.h"
 #include "hv_kbdlight.h"
 #include "wlan.h"
@@ -532,6 +533,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_LID_MODE:
             /* `j613 lid`: 0 off, 1 SMC events (session kept booted), 2 SMC polled */
             reply->retval = hv_lid_set_mode(request->args[0]);
+            break;
+        case P_HV_CPUFREQ_MODE:
+            /* `j613 cpu`: 0 off, 1 fixed E5/P6, 2 auto (load + SMC die temperatures) */
+            reply->retval = hv_cpufreq_set_mode(request->args[0]);
             break;
         case P_HV_KBD_BACKLIGHT:
             reply->retval = hv_kbdlight_setup(request->args[0]) == 0;

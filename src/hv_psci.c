@@ -17,6 +17,7 @@
 */
 
 #include "hv.h"
+#include "hv_cpufreq.h"
 #include "hv_psci.h"
 #include "hv_psci_cpu.h"
 #include "assert.h"
@@ -1130,6 +1131,11 @@ int hv_psci_turn_off_cpu(void) {
    psci_power_state_status_t power_state_info;
    unsigned int parent_nodes[PSCI_MAX_POWER_LEVEL] = {0};
    //
+   // `j613 cpu auto` counts an off CPU as idle from here on. Recorded now, while this
+   // CPU's caches are still on (the maintenance below turns them off).
+   //
+   hv_cpufreq_idle_enter();
+   //
    // Step 0 - construct the power off state info.
    //
    hv_psci_construct_poweroff_state(&power_state_info);
@@ -1548,7 +1554,9 @@ exit_suspend:
    // At this point we are about to execute a context-retaining/shallow WFI. Do so now.
    //
    sysop("isb");
+   hv_cpufreq_idle_enter();
    __asm__ ("wfi");
+   hv_cpufreq_idle_exit();
 
    hv_psci_finish_cpu_suspend(cpu_index, end_power_level);
    return retval;
@@ -1607,7 +1615,9 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
       // Actually put the CPU in standby mode. (For now we're doing shallow WFI sleep)
       //
       sysop("isb");
+      hv_cpufreq_idle_enter();
       __asm__ ("wfi");
+      hv_cpufreq_idle_exit();
 
       //
       // When exiting standby, set state back to ON state.

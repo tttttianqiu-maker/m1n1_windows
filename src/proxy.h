@@ -165,6 +165,7 @@ typedef enum {
     P_HV_WIFI = 0xc24,
     P_HV_LID_MODE = 0xc25,
     P_HV_USB_HOTPLUG_MODE = 0xc2a, /* gap: 0xc25..0xc29 left for parallel branches */
+    P_HV_CPUFREQ_MODE = 0xc26,     /* `j613 cpu`: 0 off, 1 fixed, 2 auto (hv_cpufreq.c) */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

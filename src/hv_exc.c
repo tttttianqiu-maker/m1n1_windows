@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv.h"
+#include "hv_cpufreq.h"
 #include "hv_diag.h"
 #include "hv_exception_lower.h"
 #include "hv_fiq_fast_path.h"
@@ -1845,7 +1846,9 @@ void hv_exc_sync(struct exc_info *ctx)
             switch (hv_wfx_trap_action(FIELD_GET(ESR_ISS, ctx->esr),
                                        !!(mrs(HCR_EL2) & HCR_VI))) {
                 case HV_WFX_WAIT_WFI:
+                    hv_cpufreq_idle_enter(); /* `j613 cpu auto`: guest idle time */
                     sysop("wfi");
+                    hv_cpufreq_idle_exit();
                     break;
                 case HV_WFX_RESUME_GUEST:
                     break;
