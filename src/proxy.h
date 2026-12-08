@@ -165,6 +165,7 @@ typedef enum {
     P_HV_WIFI = 0xc24,
     P_HV_LID_MODE = 0xc25,
     P_HV_DISPLAY = 0xc28, /* `j613 display`: report, probe, notch-safe placement */
+    P_HV_USBIO = 0xc29, /* `j613 usbio` (hv_usbio.h) */
     P_HV_USB_HOTPLUG_MODE = 0xc2a, /* gap: 0xc25..0xc29 left for parallel branches */
     P_HV_SENSORS = 0xc2b,
     P_HV_M3_TUNE = 0xc2c,          /* `j613 m3`: opt-in T8122 tuning mask (chickens.c) */

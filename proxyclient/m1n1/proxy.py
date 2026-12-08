@@ -667,6 +667,7 @@ class M1N1Proxy(Reloadable):
     P_HV_WIFI = 0xc24
     P_HV_LID_MODE = 0xc25
     P_HV_DISPLAY = 0xc28
+    P_HV_USBIO = 0xc29
     P_HV_USB_HOTPLUG_MODE = 0xc2a
     P_HV_SENSORS = 0xc2b
     P_HV_M3_TUNE = 0xc2c
@@ -1145,6 +1146,11 @@ class M1N1Proxy(Reloadable):
         # J613: SMC temperatures / power / thermal pressure, read-only -> AVHD +0x200.
         # 0 off, 1 on (30 s refresh). Returns 1 when accepted.
         return self.request(self.P_HV_SENSORS, int(mode))
+    def hv_usbio(self, op, arg=0):
+        # `j613 usbio` (m1n1 hv_usbio.h): op 0 = mode bits in arg (1 diag: read-only USB2 PHY
+        # lines, 2 gblhost: ADT host-role DWC3 globals list with the DRD tunables), op 1 =
+        # read-only Bluetooth function probe (after hv_wifi(0)). 0 = refused.
+        return self.request(self.P_HV_USBIO, int(op), int(arg))
     def hv_wifi(self, stage, arg=0):
         # J613 built-in Wi-Fi (m1n1 wlan.c): 0 = probe (arg: optional struct wlan_info
         # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set),

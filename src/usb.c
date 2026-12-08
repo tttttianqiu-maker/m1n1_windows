@@ -13,6 +13,7 @@
 #include "types.h"
 #include "usb_dwc3.h"
 #include "usb_dwc3_regs.h"
+#include "hv_usbio.h"
 #include "usb_guest_reset_seq.h"
 #include "utils.h"
 #include "vsprintf.h"
@@ -744,15 +745,34 @@ static void usb_guest_apply_drd_tunables(u64 dwc3)
         }
     }
 
+    /* `j613 usbio gblhost`: the host-role globals list right after the default globals, as
+       Linux dwc3-apple does (usb_drd_gbl_host_block). Checked before anything is written; a
+       missing or malformed host list only drops itself, the three defaults still apply. */
+    const void *host = NULL;
+    u32 host_len = 0;
+    int host_count = -1;
+    if (hv_usbio_mode & HV_USBIO_GBL_HOST) {
+        const struct usb_drd_tunable_block *b = &usb_drd_gbl_host_block;
+
+        host = adt_getprop(adt, node, b->adt_name, &host_len);
+        host_count = host ? usb_drd_tunables_check(host, host_len, b->size) : -1;
+        if (host_count < 0) {
+            printf("usb: DRD tunables: %s %s (len %u); host list skipped\n", b->adt_name,
+                   host ? "malformed" : "missing", host_len);
+            host = NULL;
+            host_len = 0;
+        }
+    }
+
     const struct usb_reset_io io = {
         .read32 = usb_rs_read32,
         .write32 = usb_rs_write32,
         .udelay = usb_rs_udelay,
     };
-    for (int i = 0; i < USBRS_DRD_TUNABLE_COUNT; i++)
-        usb_drd_tunables_apply(&io, dwc3 + usb_drd_tunable_blocks[i].base, raw[i], len[i]);
-    printf("usb: DRD tunables applied: gbl %d, dbg %d, link %d entries; GCTL=0x%x\n", count[0],
-           count[1], count[2], read32(dwc3 + USBRS_DWC3_GCTL));
+    usb_drd_tunables_apply_all(&io, dwc3, raw, len, host, host_len);
+    printf("usb: DRD tunables applied: gbl %d, gbl-host %d, dbg %d, link %d entries; "
+           "GCTL=0x%x\n",
+           count[0], host ? host_count : 0, count[1], count[2], read32(dwc3 + USBRS_DWC3_GCTL));
 }
 
 int usb_guest_port_reset_ordered(u64 dwc3)
@@ -795,6 +815,8 @@ int usb_guest_port_reset_ordered(u64 dwc3)
     };
     const struct usb_reset_regs regs = {.ph = ph, .u2 = u2, .core = core, .dwc3 = dwc3};
     struct usb_reset_result res = {0};
+    if (hv_usbio_mode & HV_USBIO_DIAG)
+        usb_guest_port_u2_diag("before ordered reset");
     if (usb_guest_reset_seq(&io, &regs, &res) < 0) {
         printf("usb: ordered reset: DWC3 ID 0x%x unexpected, stopping\n", res.snpsid);
         return -1;
@@ -805,7 +827,36 @@ int usb_guest_port_reset_ordered(u64 dwc3)
            read32(u2 + U2_SIG), read32(ph + PIPEHANDLER_AON_GEN));
     if (hv_usb_drd_tunables)
         usb_guest_apply_drd_tunables(dwc3);
+    if (hv_usbio_mode & HV_USBIO_DIAG)
+        usb_guest_port_u2_diag("after ordered reset");
     return 0;
+}
+
+/*
+ * `j613 usbio diag` (hv_usbio.h): read-only USB2 PHY state of the guest port. Aurora Linux
+ * atc.c (GPL-2.0 OR BSD-2-Clause, 69fdc85, facts only) power-cycles a T8152 eUSB2 PHY when
+ * SIG.HOSTDISCONNECT (bit 24) stays set after the PD chip reset the repeater; Linux t8122.dtsi
+ * has no "usb2evt" region, so that path does not run on T8122. This only shows the bit next to
+ * the hot-plug events, so a run can tell whether a T8122 needs it. It is also set in host mode
+ * with nothing plugged in (EXP-20261107-034 SIG 0x1c1700f), so it means something only right
+ * after an attach.
+ */
+void usb_guest_port_u2_diag(const char *tag)
+{
+    struct usb_drd_regs r;
+    if (usb_drd_get_regs(1, &r) < 0) {
+        printf("usb: diag: %s: no regs\n", tag);
+        return;
+    }
+    u32 sig = read32(r.atc + U2_SIG);
+    u64 core = usb_atc_core_t8122(1);
+
+    printf("usb: diag: %s U2 USBCTL=0x%x CTL=0x%x SIG=0x%x HOSTDISCONNECT=%d aon=0x%x",
+           tag, read32(r.atc + U2_USBCTL), read32(r.atc + U2_CTL), sig,
+           !!(sig & USBRS_U2_SIG_HOSTDISCONNECT), read32(r.drd_regs_unk3 + PIPEHANDLER_AON_GEN));
+    if (core)
+        printf(" EVT_USB2_CTL=0x%x", read32(core + USBRS_ATC_EVT_USB2_CTL));
+    printf("\n");
 }
 
 /* One-line Type-C controller state of the guest port, for the periodic xHCI trace. */

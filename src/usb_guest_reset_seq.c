@@ -128,6 +128,9 @@ const struct usb_drd_tunable_block usb_drd_tunable_blocks[USBRS_DRD_TUNABLE_COUN
     {"tunable_LINK_REGS_DEFAULT", 0xd000, 0x800},
 };
 
+const struct usb_drd_tunable_block usb_drd_gbl_host_block = {"tunable_DRD_USB31_GBL_HOST", 0xc100,
+                                                              0x600};
+
 static u32 le32_at(const uint8_t *p)
 {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
@@ -159,5 +162,18 @@ void usb_drd_tunables_apply(const struct usb_reset_io *io, u64 block_base, const
         u32 m = le32_at(p + i + 4), v = le32_at(p + i + 8);
 
         mask(io, block_base + offset, m, v);
+    }
+}
+
+void usb_drd_tunables_apply_all(const struct usb_reset_io *io, u64 dwc3,
+                                const void *const raw[USBRS_DRD_TUNABLE_COUNT],
+                                const u32 len[USBRS_DRD_TUNABLE_COUNT], const void *host,
+                                u32 host_len)
+{
+    for (int i = 0; i < USBRS_DRD_TUNABLE_COUNT; i++) {
+        usb_drd_tunables_apply(io, dwc3 + usb_drd_tunable_blocks[i].base, raw[i], len[i]);
+        /* index 0 is tunable_DRD_USB31_GBL_DEFAULT (usb_drd_tunable_blocks) */
+        if (i == 0 && host)
+            usb_drd_tunables_apply(io, dwc3 + usb_drd_gbl_host_block.base, host, host_len);
     }
 }
