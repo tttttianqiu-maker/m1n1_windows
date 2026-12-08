@@ -170,6 +170,7 @@ typedef enum {
     P_HV_USB_HOTPLUG_MODE = 0xc2a, /* gap: 0xc25..0xc29 left for parallel branches */
     P_HV_SENSORS = 0xc2b,
     P_HV_M3_TUNE = 0xc2c,          /* `j613 m3`: opt-in T8122 tuning mask (chickens.c) */
+    P_HV_CPUFREQ_MODE = 0xc26,     /* `j613 cpu`: 0 off, 1 fixed, 2 auto (hv_cpufreq.c) */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

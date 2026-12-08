@@ -19,6 +19,7 @@
 #include "hv_lid.h"
 #include "hv_sensors.h"
 #include "sensor_proto.h"
+#include "hv_cpufreq.h"
 #include "lid_proto.h"
 #include "hv_vgic.h"
 #include "keyboard_types.h"
@@ -380,6 +381,9 @@ static bool avhd_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int 
         v = hv_lid_reg(off - DCHID_LID_BASE);
     } else if (off >= DCHID_SENS_BASE && off < DCHID_SENS_BASE + 4 * DCHID_SENS_NREGS) {
         v = hv_sensors_reg(off - DCHID_SENS_BASE);
+    } else if (off >= HV_CPUFREQ_AVHD_BASE &&
+               off < HV_CPUFREQ_AVHD_BASE + 4 * HV_CPUFREQ_NREGS) {
+        v = hv_cpufreq_reg(off - HV_CPUFREQ_AVHD_BASE);
     } else if (off >= 0x040 && off < 0x050) {
         v = window_word(dims, sizeof(dims), off - 0x040);
         if (off == 0x040)

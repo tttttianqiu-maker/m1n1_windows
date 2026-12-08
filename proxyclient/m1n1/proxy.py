@@ -672,6 +672,7 @@ class M1N1Proxy(Reloadable):
     P_HV_USB_HOTPLUG_MODE = 0xc2a
     P_HV_SENSORS = 0xc2b
     P_HV_M3_TUNE = 0xc2c
+    P_HV_CPUFREQ_MODE = 0xc26
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1156,6 +1157,10 @@ class M1N1Proxy(Reloadable):
         # T8122 PMP start (src/hv_pmp.c), run at hv_start: 0 off, 1 probe (read-only checks
         # + copy benchmark), 2 start (one-way until reboot), 3 start + CPU memory floor.
         return self.request(self.P_HV_PMP_MODE, int(mode))
+    def hv_cpufreq_mode(self, mode):
+        # J613 CPU clocks (m1n1 hv_cpufreq.c), before cpufreq_init(): 0 off (iBoot's clocks),
+        # 1 fixed E 2268 / P 2172 MHz, 2 auto (guest load + SMC die temperatures, read-only).
+        return self.request(self.P_HV_CPUFREQ_MODE, int(mode))
     def hv_wifi(self, stage, arg=0):
         # J613 built-in Wi-Fi (m1n1 wlan.c): 0 = probe (arg: optional struct wlan_info
         # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set),

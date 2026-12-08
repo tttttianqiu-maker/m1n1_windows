@@ -14,6 +14,7 @@ hv_assisted_layout_test
 display_guest_test
 firmware_version_test
 cpufreq_state_test
+cpufreq_gov_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
 hv_bootstrap_test
@@ -128,6 +129,10 @@ for name in "$@"; do
             ;;
         cpufreq_state_test)
             sources="$sources src/cpufreq_state.c"
+            ;;
+        cpufreq_gov_test)
+            definitions="-DCPUFREQ_GOV_HOST_TEST"
+            sources="$sources src/cpufreq_gov.c"
             ;;
         hv_autonomous_manifest_test)
             sources="$sources src/hv_autonomous_manifest.c src/hv_autonomous_profile.c"
