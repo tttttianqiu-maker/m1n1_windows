@@ -14,8 +14,10 @@
 
 #include "adt.h"
 #include "arm_cpu_regs.h"
+#include "chickens.h"
 #include "cpu_regs.h"
 #include "cpufreq.h"
+#include "display_facts.h"
 #include "fb.h"
 #include "heapblock.h"
 #include "hv.h"
@@ -26,7 +28,9 @@
 #include "hv_autonomous_profile.h"
 #include "hv_battery.h"
 #include "hv_cpio.h"
+#include "hv_cpufreq.h"
 #include "hv_dchid.h"
+#include "hv_display.h"
 #include "hv_j613_config.h"
 #include "hv_j613_log.h"
 #include "hv_j613_plan.h"
@@ -35,13 +39,20 @@
 #include "hv_launch_golden_j613.h"
 #include "hv_launch_j313.h"
 #include "hv_launch_preflight.h"
+#include "hv_lid.h"
+#include "hv_pmp.h"
+#include "hv_sensors.h"
+#include "hv_usb_hotplug.h"
+#include "hv_usbio.h"
 #include "hv_vgic.h"
 #include "iodev.h"
 #include "malloc.h"
 #include "mcc.h"
+#include "mcc_check.h"
 #include "memory.h"
 #include "minilzlib/minlzma.h"
 #include "nvme.h"
+#include "pmp_t8122.h"
 #include "string.h"
 #include "tinf/tinf.h"
 #include "types.h"
@@ -51,6 +62,26 @@
 #include "xnuboot.h"
 
 int rust_esp_read_file(const char *path, size_t max, int *esp, void **data, size_t *size);
+
+/* The config file's values are the m1n1 setters' own (hv_j613_config.h). */
+_Static_assert(HV_J613_CPU_OFF == HV_CPUFREQ_OFF && HV_J613_CPU_FIXED == HV_CPUFREQ_FIXED &&
+                   HV_J613_CPU_AUTO == HV_CPUFREQ_AUTO,
+               "cpu= values");
+_Static_assert(HV_J613_LID_OFF == HV_LID_OFF && HV_J613_LID_ON == HV_LID_EVENTS &&
+                   HV_J613_LID_POLL == HV_LID_POLL,
+               "lid= values");
+_Static_assert(HV_J613_PMP_OFF == PMP_MODE_OFF && HV_J613_PMP_PROBE == PMP_MODE_PROBE &&
+                   HV_J613_PMP_START == PMP_MODE_START && HV_J613_PMP_ON == PMP_MODE_FLOOR,
+               "pmp= values");
+_Static_assert(HV_J613_USB_HOTPLUG_OFF == HV_USB_HOTPLUG_OFF &&
+                   HV_J613_USB_HOTPLUG_ON == HV_USB_HOTPLUG_ON &&
+                   HV_J613_USB_HOTPLUG_WATCH == HV_USB_HOTPLUG_WATCH,
+               "usb_hotplug= values");
+_Static_assert(HV_J613_USBIO_DIAG == HV_USBIO_DIAG && HV_J613_USBIO_GBL_HOST == HV_USBIO_GBL_HOST,
+               "usbio= bits");
+_Static_assert(HV_J613_M3_COUNT == M3_TUNE_COUNT && (1u << 0) == M3_TUNE_P_CHICKENS &&
+                   (1u << 7) == M3_TUNE_ACC_BP,
+               "m3= bits");
 
 #define TPMTFW_NAME          "tpmtfw-j613.bin"
 #define TPMTFW_ESP_PATH      "m1n1/" TPMTFW_NAME
@@ -82,6 +113,8 @@ struct j613_runtime {
     void *mt_fw;
     size_t mt_fw_size;
     iodev_id_t vuart_iodev;
+    u32 fb_height; /* guest surface rows: the layout's, or notch-safe (`display_notch=on`) */
+    bool cpu_mode_set; /* PLATFORM set `cpu=`: undone if the launch falls back to the proxy */
     int usb_debug_index;
     struct hv_autonomous_setup setup;
 };
@@ -121,6 +154,12 @@ static bool read_switches(struct j613_runtime *rt)
              rt->config.screen, rt->config.screen_rows, rt->config.battery,
              rt->config.kbdlight == HV_J613_KBDLIGHT_OFF ? -1 : (int)rt->config.kbdlight,
              rt->config.usb_reset, rt->config.usb_tunables, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
+    J613_LOG("switches: wifi=%u cpu=%u m3=0x%x usbio=0x%x%s usb_hotplug=%u lid=%u sensors=%u "
+             "pmp=%u display_notch=%u display_probe=%u\n",
+             rt->config.wifi, rt->config.cpu, rt->config.m3, rt->config.usbio,
+             rt->config.usbio_bt ? "+bt" : "", rt->config.usb_hotplug, rt->config.lid,
+             rt->config.sensors, rt->config.pmp, rt->config.display_notch,
+             rt->config.display_probe);
     if (!rt->config.standalone) {
         J613_LOG("standalone=off: leaving Windows to the assisted path\n");
         return false;
@@ -299,7 +338,7 @@ static bool prepare_boot_data(struct j613_runtime *rt, struct hv_autonomous_stat
     guest_args.video.display = 1;
     guest_args.video.stride = layout->virtual_fb_stride;
     guest_args.video.width = layout->virtual_fb_width;
-    guest_args.video.height = layout->virtual_fb_height;
+    guest_args.video.height = rt->fb_height;
     guest_args.video.depth = 32;
     if (guest_args.revision <= 1)
         guest_args.rv1.mem_size_actual = guest_args.mem_size;
@@ -369,6 +408,11 @@ static bool map_stage2(struct j613_runtime *rt)
              (u64)ram_count);
 
     rt->setup.hv_initialised = true; /* from here on, no in-place proxy */
+    /* `j613 m3`: run_uefi.py sends it right before hv.init(), so the secondaries that
+       hv_init() starts take it. After the marker above: a later failure reboots, which
+       also drops the tuning, instead of leaving it on for the proxy fallback. */
+    if (rt->config.m3 && !m3_tune_set(rt->config.m3))
+        J613_LOG("WARNING: M3 tuning 0x%x refused (see 'M3 tune:' above)\n", rt->config.m3);
     if (!hv_init())
         return false;
     hv_prepare_guest_cpu_state();
@@ -400,41 +444,84 @@ static bool map_vuart(struct j613_runtime *rt)
 
 /* ---- run_uefi.py pre-start switches ---- */
 
-static bool apply_switches(struct j613_runtime *rt)
+/* run_uefi.py configure_display_consumers(), HV.start()'s pre-guest hook: runs after every
+ * other switch. */
+static void configure_display(struct j613_runtime *rt)
 {
-    u64 fb_size = (u64)layout->virtual_fb_stride * layout->virtual_fb_height;
+    u64 fb_size = (u64)layout->virtual_fb_stride * rt->fb_height;
+    u64 reserved = (u64)layout->virtual_fb_stride * layout->virtual_fb_height;
 
-    memset((void *)layout->virtual_fb_base, 0, fb_size);
+    /* The whole reserved window: with display_notch the rows below the guest surface too. */
+    memset((void *)layout->virtual_fb_base, 0, reserved);
 
-    /* HV.start(): fb_improve_logo(); fb_shutdown(True). */
-    fb_improve_logo();
-    fb_shutdown(true);
-
-    /* configure_display_consumers(): stream to a host (if any) ... */
-    if (rt->profile.virtual_display &&
+    /* ... stream to the host, only when one took the USB debug port in the boot window:
+       without one, every tick would copy a chunk for a send that cannot happen ... */
+    if (rt->profile.virtual_display && rt->vuart_iodev != IODEV_UART &&
         !hv_configure_fb_stream(layout->virtual_fb_base, fb_size, layout->virtual_fb_width,
-                                layout->virtual_fb_height, layout->virtual_fb_stride))
+                                rt->fb_height, layout->virtual_fb_stride))
         J613_LOG("virtual framebuffer stream not configured\n");
+
+    /* ... `j613 display`: the ADT-only report every run, the probe, the notch placement ... */
+    J613_LOG("display report flags 0x%lx (see 'display:' / 'gpu:' above)\n",
+             hv_display_call(HV_DISPLAY_OP_REPORT, layout->phys_base, rt->ram_end));
+    if (rt->config.display_probe)
+        J613_LOG("display probe flags 0x%lx\n", hv_display_call(HV_DISPLAY_OP_REGS, 0, 0));
+    if (rt->config.display_notch &&
+        hv_display_call(HV_DISPLAY_OP_PLACEMENT, 1 /* bottom */, 0) != 1)
+        J613_LOG("WARNING: notch-safe mirror placement refused\n");
+
     /* ... and `j613 screen on`: the panel, the only display without a host. */
     if (rt->config.screen &&
         !hv_configure_fb_mirror(layout->virtual_fb_base, fb_size, layout->virtual_fb_width,
-                                layout->virtual_fb_height, layout->virtual_fb_stride,
+                                rt->fb_height, layout->virtual_fb_stride,
                                 rt->config.screen_rows))
         J613_LOG("WARNING: panel mirror rejected (see 'fb mirror' above)\n");
+}
+
+/* run_uefi.py's switch blocks between load_raw() and hv.start(), in its order. Each
+ * setter is the one the proxy opcode calls (proxy.c); a refusal is logged, never fatal,
+ * as run_uefi.py prints a WARNING and goes on. */
+static bool apply_switches(struct j613_runtime *rt)
+{
+    const struct hv_j613_config *c = &rt->config;
 
     /* `j613 mtp off` / trackpad firmware. */
-    if (!rt->config.mtp)
+    if (!c->mtp)
         hv_dchid_set_mt_firmware(NULL, 0);
     else if (rt->mt_fw)
         hv_dchid_set_mt_firmware(rt->mt_fw, rt->mt_fw_size);
 
-    hv_usb_ordered_reset = rt->config.usb_reset || rt->config.usb_tunables;
-    hv_usb_drd_tunables = rt->config.usb_tunables;
-    if (rt->config.battery)
+    /* `j613 usbio diag|gblhost` (bt: after the Wi-Fi start below). */
+    if (c->usbio && !hv_usbio_set_mode(c->usbio))
+        J613_LOG("WARNING: usbio mode 0x%x refused\n", c->usbio);
+
+    /* `j613 usb reset|tunables`, then `j613 usb hotplug` (on also sets the reset). */
+    hv_usb_ordered_reset = c->usb_reset || c->usb_tunables;
+    hv_usb_drd_tunables = c->usb_tunables;
+    if (c->usb_hotplug && hv_usb_hotplug_set_mode(c->usb_hotplug) != 1)
+        J613_LOG("WARNING: USB hot-plug mode %u refused\n", c->usb_hotplug);
+
+    if (c->battery)
         hv_battery_set_mode(true);
-    if (rt->config.kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(rt->config.kbdlight))
+    if (c->lid && hv_lid_set_mode(c->lid) != 1)
+        J613_LOG("WARNING: lid switch + power button not set up (see 'lid:' above)\n");
+    if (c->sensors && hv_sensors_set_mode(HV_SENSORS_ON) != 1)
+        J613_LOG("WARNING: SMC sensors not set up (see 'sensors:' above)\n");
+    /* `j613 pmp`: only the mode here; hv_start() runs the start, before the MTP. */
+    if (c->pmp && hv_pmp_set_mode(c->pmp) != 1)
+        J613_LOG("WARNING: PMP mode %u refused (see 'pmp:' above)\n", c->pmp);
+    if (c->kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(c->kbdlight))
         J613_LOG("WARNING: keyboard backlight not set up (see 'kbdlight:' above)\n");
+
     hv_j613_wifi_start();
+    if (c->usbio_bt && hv_usbio_bt_probe() != 0)
+        J613_LOG("Bluetooth probe FAILED (read-only; see 'bt:' above)\n");
+
+    /* `j613 clock` is the guest ADT's last edit (BOOT_DATA). Then HV.start():
+       fb_improve_logo(); fb_shutdown(True); the pre-guest hook. */
+    fb_improve_logo();
+    fb_shutdown(true);
+    configure_display(rt);
     return true;
 }
 
@@ -524,6 +611,15 @@ static bool validate(struct j613_runtime *rt, const struct hv_autonomous_payload
         rt->setup.nvme_up = false; /* runtime_failed() must not shut it down twice */
         return false;
     }
+    /* `j613 display notch`: run_uefi.py gives Mu the notch-safe height (2560x1600) in
+       the boot args; the reserved window and the launch contract keep the full 1664 rows. */
+    rt->fb_height = layout->virtual_fb_height;
+    if (rt->config.display_notch) {
+        rt->fb_height =
+            display_notch_safe_height(layout->virtual_fb_width, layout->virtual_fb_height);
+        J613_LOG("display_notch: guest surface %ux%u\n", layout->virtual_fb_width,
+                 rt->fb_height);
+    }
     if (rt->config.mtp && rt->config.trackpad)
         load_trackpad_firmware(rt);
     hv_j613_wifi_load(rt->config.wifi, rt->esp);
@@ -580,8 +676,15 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_VALIDATE:
             return validate(rt, payload);
         case HV_AUTONOMOUS_STAGE_PLATFORM: {
-            /* T8122 needs `j613 cpu fixed|auto` (cpufreq.c), which the standalone boot has
-               no key for yet: cpufreq_init() fails and the CPUs keep iBoot's clocks. */
+            /* `cpu=fixed|auto` (`j613 cpu`): run_uefi.py sets the mode right before its
+               cpufreq_init(). Off (the default): T8122 cpufreq_init() fails and the CPUs
+               keep iBoot's clocks, as `--allow-unsupported-cpufreq` lets it. */
+            if (rt->config.cpu) {
+                rt->cpu_mode_set = hv_cpufreq_set_mode(rt->config.cpu);
+                if (!rt->cpu_mode_set)
+                    J613_LOG("WARNING: CPU clock mode %u refused (see 'cpufreq:' above)\n",
+                             rt->config.cpu);
+            }
             int result = cpufreq_init();
             if (result)
                 J613_LOG("cpufreq_init=%d: CPUs stay at boot clocks\n", result);
@@ -657,6 +760,13 @@ static void runtime_failed(enum hv_autonomous_stage stage, struct hv_autonomous_
     free(rt->mt_fw);
     rt->mt_fw = NULL;
     rt->mt_fw_size = 0;
+    /* The proxy session must start from run_uefi.py's defaults: it only sends `j613 cpu`
+       when that is on, so a mode left from here would run its governor (and keep an SMC
+       session) unasked. The clocks cpufreq_init() already set stay until reboot. */
+    if (rt->cpu_mode_set) {
+        hv_cpufreq_set_mode(HV_CPUFREQ_OFF);
+        rt->cpu_mode_set = false;
+    }
     J613_LOG("stage %u failed before hv_init(): falling back to the proxy\n", stage);
 }
 

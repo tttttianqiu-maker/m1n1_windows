@@ -76,6 +76,54 @@ static void test_config(void)
     /* An invalid file reports the defaults, log included. */
     assert(c.log_esp && !c.standalone);
 
+    /* The other assisted switches: all off by default, the words of tools/j613/<name>.py. */
+    hv_j613_config_defaults(&c);
+    assert(c.cpu == HV_J613_CPU_OFF && c.m3 == 0 && c.usbio == 0 && !c.usbio_bt &&
+           c.usb_hotplug == HV_J613_USB_HOTPLUG_OFF && c.lid == HV_J613_LID_OFF &&
+           !c.sensors && c.pmp == HV_J613_PMP_OFF && !c.display_notch && !c.display_probe);
+    assert(parse("standalone=on\n", &c) && c.cpu == HV_J613_CPU_OFF && c.m3 == 0 &&
+           c.usbio == 0 && !c.usbio_bt && c.usb_hotplug == 0 && c.lid == 0 && !c.sensors &&
+           c.pmp == 0 && !c.display_notch && !c.display_probe);
+    assert(parse("cpu=fixed\nlid=poll\npmp=probe\nusb_hotplug=watch\nsensors=on\n"
+                 "display_notch=on\ndisplay_probe=yes\n",
+                 &c) &&
+           c.unknown_keys == 0);
+    assert(c.cpu == HV_J613_CPU_FIXED && c.lid == HV_J613_LID_POLL && c.pmp == HV_J613_PMP_PROBE &&
+           c.usb_hotplug == HV_J613_USB_HOTPLUG_WATCH && c.sensors && c.display_notch &&
+           c.display_probe);
+    assert(parse("cpu=auto\nlid=on\npmp=on\nusb_hotplug=on\n", &c) &&
+           c.cpu == HV_J613_CPU_AUTO && c.lid == HV_J613_LID_ON && c.pmp == HV_J613_PMP_ON &&
+           c.usb_hotplug == HV_J613_USB_HOTPLUG_ON);
+    assert(parse("pmp=floor\nlid=events\n", &c) && c.pmp == HV_J613_PMP_ON &&
+           c.lid == HV_J613_LID_ON);
+    assert(parse("pmp=start\n", &c) && c.pmp == HV_J613_PMP_START);
+    assert(parse("cpu=off\nlid=off\npmp=off\nusb_hotplug=off\n", &c) && c.cpu == 0 &&
+           c.lid == 0 && c.pmp == 0 && c.usb_hotplug == 0);
+    assert(!parse("standalone=on\ncpu=turbo\n", &c) && !c.standalone && c.error_line == 2);
+    assert(!parse("cpu=\n", &c) && !parse("lid=\n", &c) && !parse("pmp=\n", &c) &&
+           !parse("usb_hotplug=\n", &c) && !parse("sensors=\n", &c));
+    assert(!parse("cpu=AUTO\n", &c) && !parse("pmp=4\n", &c) && !parse("lid=3\n", &c));
+    /* m3: names, comma or space separated, off/0 skipped (m3tune.py parse) */
+    assert(parse("m3=off\n", &c) && c.m3 == 0);
+    assert(parse("m3=siq\n", &c) && c.m3 == 1u << 3);
+    assert(parse("m3 = p-chickens, acc-bp\n", &c) && c.m3 == ((1u << 0) | (1u << 7)));
+    assert(parse("m3=dc-mva cntrdir,wfi-ret,,nex-pg e-chickens\n", &c) &&
+           c.m3 == ((1u << 1) | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 6)));
+    assert(parse("m3=off,siq\n", &c) && c.m3 == 1u << 3);
+    assert(!parse("m3=\n", &c) && !parse("m3=everything\n", &c) && !parse("m3=siq,bogus\n", &c));
+    /* usbio: off/0 alone, else diag/gblhost/gbl-host/bt (usbio.py parse) */
+    assert(parse("usbio=off\n", &c) && c.usbio == 0 && !c.usbio_bt);
+    assert(parse("usbio=diag\n", &c) && c.usbio == HV_J613_USBIO_DIAG && !c.usbio_bt);
+    assert(parse("usbio=diag,gblhost bt\n", &c) &&
+           c.usbio == (HV_J613_USBIO_DIAG | HV_J613_USBIO_GBL_HOST) && c.usbio_bt);
+    assert(parse("usbio=bt\n", &c) && c.usbio == 0 && c.usbio_bt);
+    assert(parse("usbio=gbl-host\n", &c) && c.usbio == HV_J613_USBIO_GBL_HOST);
+    assert(!parse("usbio=\n", &c) && !parse("usbio=off,diag\n", &c) &&
+           !parse("usbio=diag,usb\n", &c) && !parse("usbio=,\n", &c));
+    /* m3 names table = tools/j613/m3tune.py BITS order */
+    assert(strcmp(hv_j613_m3_names[0], "p-chickens") == 0 &&
+           strcmp(hv_j613_m3_names[7], "acc-bp") == 0);
+
     /* Invalid values or lines: whole file invalid, defaults (standalone off). */
     assert(!parse("standalone=on\nkbdlight=9\n", &c) && !c.standalone && c.error_line == 2);
     assert(!parse("standalone=maybe\n", &c) && !c.standalone && c.error_line == 1);
