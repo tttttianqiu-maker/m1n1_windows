@@ -666,6 +666,7 @@ class M1N1Proxy(Reloadable):
     P_HV_KBD_BACKLIGHT = 0xc23
     P_HV_WIFI = 0xc24
     P_HV_LID_MODE = 0xc25
+    P_HV_PMP_MODE = 0xc27
     P_HV_USB_HOTPLUG_MODE = 0xc2a
 
     P_FB_INIT = 0xd00
@@ -1129,6 +1130,10 @@ class M1N1Proxy(Reloadable):
         # J613: SMC lid switch + power button -> ACPI LID0/PWRB via the AVHD page.
         # 0 off, 1 SMC events (session kept booted, NTAP), 2 SMC polled every 2 s.
         return self.request(self.P_HV_LID_MODE, int(mode))
+    def hv_pmp_mode(self, mode):
+        # T8122 PMP start (src/hv_pmp.c), run at hv_start: 0 off, 1 probe (read-only checks
+        # + copy benchmark), 2 start (one-way until reboot), 3 start + CPU memory floor.
+        return self.request(self.P_HV_PMP_MODE, int(mode))
     def hv_wifi(self, stage, arg=0):
         # J613 built-in Wi-Fi (m1n1 wlan.c): 0 = probe (arg: optional struct wlan_info
         # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set),

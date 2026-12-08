@@ -363,6 +363,41 @@ int pmgr_power_on(int die, const char *name)
     return pmgr_set_mode(addr, PMGR_PS_ACTIVE);
 }
 
+/*
+ * The power state register of the ADT pmgr device named @name on @die, or 0 if no device
+ * or more than one has that name (read-only lookup; nothing is written).
+ */
+uintptr_t pmgr_device_addr(int die, const char *name)
+{
+    const struct pmgr_device *dev = NULL;
+
+    if (!pmgr_initialized)
+        return 0;
+    for (unsigned int i = 0; i < pmgr_devices_len; ++i) {
+        if (strncmp(pmgr_devices[i].name, name, 0x10) == 0) {
+            if (dev)
+                return 0;
+            dev = &pmgr_devices[i];
+        }
+    }
+
+    return dev ? pmgr_device_get_addr(die, dev) : 0;
+}
+
+/*
+ * The ADT name (up to 16 characters, not always NUL-terminated) and power state register of a
+ * clock-gates entry (device id in bits 15:0, die in bits 31:28); NULL if it names no device.
+ */
+const char *pmgr_gate_info(u32 gate, uintptr_t *addr)
+{
+    const struct pmgr_device *dev = NULL;
+
+    if (!pmgr_initialized || pmgr_find_device(FIELD_GET(PMGR_DEVICE_ID, gate), &dev))
+        return NULL;
+    *addr = pmgr_device_get_addr(FIELD_GET(PMGR_DIE_ID, gate), dev);
+    return dev->name;
+}
+
 int pmgr_init(void)
 {
     int node = adt_path_offset(adt, "/arm-io");

@@ -29,6 +29,8 @@ int pmgr_reset(int die, const char *name);
 int pmgr_power_on(int die, const char *name);
 
 int pmgr_set_mode(uintptr_t addr, u8 target_mode);
+uintptr_t pmgr_device_addr(int die, const char *name);
+const char *pmgr_gate_info(u32 gate, uintptr_t *addr);
 
 u32 pmgr_get_feature(const char *name);
 
