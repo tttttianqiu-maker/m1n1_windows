@@ -13,6 +13,7 @@
 #include "hv_mtp.h"
 #include "dapf.h"
 #include "adt.h"
+#include "string.h"
 #include "asc.h"
 #include "dart.h"
 #include "iova.h"
@@ -98,6 +99,25 @@ bool hv_mtp_init(void)
         mtp_iovad = iovad_init(base, base + 0x10000000);
         printf("hv_mtp: DART vm_base=0x%lx iova window 0x%lx..0x%lx\n", vm_base, base,
                base + 0x10000000);
+        /* Read-only cross-check against the DART's ADT vm-size (glass r3, aura comparison). */
+        int dnode = adt_path_offset(adt, MTP_DART_PATH);
+        u32 vlen = 0;
+        const void *vp = dnode >= 0 ? adt_getprop(adt, dnode, "vm-size", &vlen) : NULL;
+        u64 vm_size = 0;
+        if (vp && (vlen == sizeof(u32) || vlen == sizeof(u64))) {
+            if (vlen == sizeof(u32)) {
+                u32 t;
+                memcpy(&t, vp, sizeof(t));
+                vm_size = t;
+            } else {
+                memcpy(&vm_size, vp, sizeof(vm_size));
+            }
+            bool inside = base >= vm_base && base + 0x10000000 <= vm_base + vm_size;
+            printf("hv_mtp: ADT vm-size 0x%lx: iova window %s [vm-base, vm-base+vm-size)\n",
+                   vm_size, inside ? "inside" : "OUTSIDE");
+        } else {
+            printf("hv_mtp: ADT %s has no usable vm-size (len %u)\n", MTP_DART_PATH, vlen);
+        }
     }
     if (!mtp_iovad) {
         printf("hv_mtp: iovad_init failed\n");

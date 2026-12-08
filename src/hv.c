@@ -25,6 +25,7 @@
 #include "hv_irq_routes.h"
 #include "hv_nvme_queue.h"
 #include "hv_vgic.h"
+#include "mcc.h"
 #include "memory.h"
 #include "pcie.h"
 #include "smp.h"
@@ -250,6 +251,9 @@ bool hv_init(void)
     usb_guest_port_phy_print("hv-init");
     // reenable hpm interrupts for the guest for unused iodevs
     usb_hpm_restore_irqs(0);
+    /* T8122 SError hunt: read-only AMCC RO-region and live coprocessor log report. */
+    if (chip_id == T8122)
+        mcc_report();
     bool secondaries_ready = smp_start_secondaries();
     smp_set_wfe_mode(true);
     hv_wdt_init();

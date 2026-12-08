@@ -2,8 +2,10 @@
 
 #include "chickens.h"
 #include "cpu_regs.h"
+#include "mcc_check.h"
 #include "midr.h"
 #include "uart.h"
+#include "smp.h"
 #include "utils.h"
 
 void init_s5l8960x_cyclone(int rev);
@@ -168,6 +170,92 @@ const struct midr_part_info midr_part_info_unknown = {
 
 const struct midr_part_features *cpu_features = &features_unknown;
 
+/*
+ * Opt-in M3 tuning (glass r3 mcc). Each bit is one piece of the features_m3 /
+ * chicken-bit bundle that reset the Air in EXP-20261107-024, so they can be tried
+ * one at a time. Register facts: upstream m1n1 chickens.c init_cpu() and aura
+ * src/chickens.c features_m3 (aura: facts only); chickens_everest.c and
+ * chickens_sawtooth.c (MIT) hold the T8122 chicken bits.
+ */
+u32 m3_tune_mask;
+static struct midr_part_features features_t8122_tuned;
+
+static bool cpu_is_t8122(void)
+{
+    int part = FIELD_GET(MIDR_PART, mrs(MIDR_EL1));
+    return part == MIDR_PART_T8122_EVEREST || part == MIDR_PART_T8122_SAWTOOTH;
+}
+
+static void m3_tune_apply_cpu(void)
+{
+    u32 m = m3_tune_mask;
+    u64 midr = mrs(MIDR_EL1);
+    int rev = (FIELD_GET(MIDR_REV_HIGH, midr) << 4) | FIELD_GET(MIDR_REV_LOW, midr);
+    bool e = is_ecore();
+
+    if (!m || !cpu_is_t8122())
+        return;
+
+    features_t8122_tuned = features_t8122;
+    features_t8122_tuned.counter_redirect = !!(m & M3_TUNE_CNTRDIR);
+    cpu_features = &features_t8122_tuned;
+
+    if (m & M3_TUNE_DC_MVA) {
+        if (e)
+            reg_set(SYS_IMP_APL_EHID4, EHID4_DISABLE_DC_MVA | EHID4_DISABLE_DC_SW_L2_OPS);
+        else
+            reg_set(SYS_IMP_APL_HID4, HID4_DISABLE_DC_MVA | HID4_DISABLE_DC_SW_L2_OPS);
+    }
+    if ((m & M3_TUNE_NEX_PG) && !e) {
+        reg_mask(SYS_IMP_APL_HID13, HID13_RESET_CYCLES_MASK, HID13_RESET_CYCLES(12));
+        reg_set(SYS_IMP_APL_HID14, HID14_ENABLE_NEX_POWER_GATING);
+    }
+    if ((m & M3_TUNE_P_CHICKENS) && !e)
+        init_t8122_everest(rev);
+    if ((m & M3_TUNE_E_CHICKENS) && e)
+        init_t8122_sawtooth(rev);
+    if (m & M3_TUNE_SIQ) {
+        msr(SYS_IMP_APL_SIQ_CFG_EL1, 2);
+        sysop("isb");
+    }
+    if (m & M3_TUNE_WFI_RET)
+        reg_clr(SYS_IMP_APL_CYC_OVRD, CYC_OVRD_DISABLE_WFI_RET);
+    if (m & M3_TUNE_ACC_BP)
+        reg_mask(SYS_IMP_APL_ACC_CFG, ACC_CFG_BP_SLEEP_MASK, ACC_CFG_BP_SLEEP(3));
+    if (m & M3_TUNE_CNTRDIR) {
+        msr(SYS_IMP_APL_AGTCNTRDIR_EL1, 0);
+        msr(SYS_IMP_APL_AGTCNTRDIR_EL12, 0);
+    }
+    sysop("isb");
+
+    printf("  M3 tune: cpu %s applied 0x%x (", e ? "E" : "P", m);
+    for (u32 i = 0; i < M3_TUNE_COUNT; i++)
+        if (m & BIT(i))
+            printf(" %s", mcc_check_m3_tune_name(i));
+    printf(" )\n");
+}
+
+int m3_tune_set(u32 mask)
+{
+    mask &= M3_TUNE_ALL;
+    if (!cpu_is_t8122()) {
+        printf("M3 tune: not a T8122 CPU, mask 0x%x ignored\n", mask);
+        return 0;
+    }
+    for (int i = 1; i < MAX_CPUS; i++) {
+        if (smp_is_alive(i)) {
+            printf("M3 tune: WARNING: secondaries already running; they keep their settings\n");
+            break;
+        }
+    }
+    printf("M3 tune: mask 0x%x requested (opt-in, default 0)\n", mask);
+    if (!mask)
+        return 1;
+    m3_tune_mask = mask;
+    m3_tune_apply_cpu();
+    return 1;
+}
+
 void init_cpu(void)
 {
     const struct midr_part_info *midr_part_info = NULL;
@@ -243,4 +331,7 @@ void init_cpu(void)
     if (cpu_features->acc_cfg) {
         reg_mask(SYS_IMP_APL_ACC_CFG, ACC_CFG_BP_SLEEP_MASK, ACC_CFG_BP_SLEEP(3));
     }
+
+    /* Opt-in T8122 tuning (`j613 m3`); no-op unless the host set a mask. */
+    m3_tune_apply_cpu();
 }

@@ -669,6 +669,7 @@ class M1N1Proxy(Reloadable):
     P_HV_DISPLAY = 0xc28
     P_HV_USB_HOTPLUG_MODE = 0xc2a
     P_HV_SENSORS = 0xc2b
+    P_HV_M3_TUNE = 0xc2c
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1132,6 +1133,10 @@ class M1N1Proxy(Reloadable):
         # 2 guarded register/DART probe, 3 mirror placement (arg1 0 top, 1 below the notch).
         return self.request(self.P_HV_DISPLAY, int(op), int(arg1), int(arg2))
 
+    def hv_m3_tune(self, mask):
+        # J613: opt-in T8122 tuning, one M3_TUNE_* bit at a time (src/mcc_check.h): applied to
+        # the boot CPU at once and to secondaries when hv_init starts them; send before hv.init().
+        return self.request(self.P_HV_M3_TUNE, int(mask) & 0xff)
     def hv_lid_mode(self, mode):
         # J613: SMC lid switch + power button -> ACPI LID0/PWRB via the AVHD page.
         # 0 off, 1 SMC events (session kept booted, NTAP), 2 SMC polled every 2 s.
