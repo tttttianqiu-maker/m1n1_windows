@@ -672,6 +672,7 @@ class M1N1Proxy(Reloadable):
     P_HV_USB_HOTPLUG_MODE = 0xc2a
     P_HV_SENSORS = 0xc2b
     P_HV_M3_TUNE = 0xc2c
+    P_HV_GPU = 0xc2d
     P_HV_CPUFREQ_MODE = 0xc26
 
     P_FB_INIT = 0xd00
@@ -1144,6 +1145,10 @@ class M1N1Proxy(Reloadable):
         # J613: SMC lid switch + power button -> ACPI LID0/PWRB via the AVHD page.
         # 0 off, 1 SMC events (session kept booted, NTAP), 2 SMC polled every 2 s.
         return self.request(self.P_HV_LID_MODE, int(mode))
+    def hv_gpu(self, op, arg1=0, arg2=0):
+        # J613 GPU (`j613 gpu probe`): op 1 read-only identity report (arg1/arg2 = guest RAM).
+        # Returns HV_GPU_F_* flags (src/gpu_facts.h), 0 for an unknown op.
+        return self.request(self.P_HV_GPU, int(op), int(arg1), int(arg2))
     def hv_sensors_mode(self, mode):
         # J613: SMC temperatures / power / thermal pressure, read-only -> AVHD +0x200.
         # 0 off, 1 on (30 s refresh). Returns 1 when accepted.

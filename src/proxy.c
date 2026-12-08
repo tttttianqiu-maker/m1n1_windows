@@ -11,6 +11,7 @@
 #include "gxf.h"
 #include "heapblock.h"
 #include "hv_display.h"
+#include "hv_gpu.h"
 #include "hv.h"
 #include "hv_battery.h"
 #include "hv_lid.h"
@@ -557,6 +558,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_LID_MODE:
             /* `j613 lid`: 0 off, 1 SMC events (session kept booted), 2 SMC polled */
             reply->retval = hv_lid_set_mode(request->args[0]);
+            break;
+        case P_HV_GPU:
+            /* `j613 gpu probe`: 1 read-only GPU identity report (args[1..2] = guest RAM) */
+            reply->retval = hv_gpu_call(request->args[0], request->args[1], request->args[2]);
             break;
         case P_HV_SENSORS:
             /* `j613 sensors`: 0 off, 1 SMC sensors read-only -> AVHD +0x200 */
