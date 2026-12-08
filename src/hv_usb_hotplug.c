@@ -21,6 +21,7 @@
  */
 
 #include "hv_usb_hotplug.h"
+#include "hv_usbio.h"
 #include "hv.h"
 #include "hv_vgic.h"
 #include "string.h"
@@ -141,6 +142,23 @@ static void hp_do_inject(const char *why)
     }
 }
 
+/* `j613 usbio diag`: USB2 PHY line plus both guest xHCI PORTSC words (read-only) at each
+   hpm1 sample the watch logs, so a plug shows whether PHY and port saw it */
+static void hp_usbio_diag(const char *what)
+{
+    u32 p1, p2;
+
+    if (!(hv_usbio_mode & HV_USBIO_DIAG))
+        return;
+    usb_guest_port_u2_diag(what);
+    if (hv_j313_xhci_port_status(&p1, &p2))
+        printf("usb: diag: %s PORTSC1=0x%x (CCS %d PLS %u) PORTSC2=0x%x (CCS %d PLS %u)\n", what,
+               p1, !!(p1 & USBHP_XHCI_PORTSC_CCS), (p1 >> 5) & 0xf, p2,
+               !!(p2 & USBHP_XHCI_PORTSC_CCS), (p2 >> 5) & 0xf);
+    else
+        printf("usb: diag: %s xHCI not ready or being reset, PORTSC not read\n", what);
+}
+
 static void hp_log_sample(const char *what, const struct usb_hpm_sample *s)
 {
     struct usb_hpm_sample e = {0};
@@ -247,11 +265,13 @@ static void hp_sample(u64 now)
         return;
     if (ev == USBHP_EV_INITIAL) {
         hp_log_sample("hpm1 initial", &s);
+        hp_usbio_diag("hpm1 initial");
         return;
     }
     char what[48];
     snprintf(what, sizeof(what), "event #%u %s", nev, usbhp_event_name(ev));
     hp_log_sample(what, &s);
+    hp_usbio_diag(what);
     if (!usbhp_event_needs_resync(ev))
         printf("usbhp: event #%u: no CC change, nothing to resync\n", nev);
     else if (hp_mode == HV_USB_HOTPLUG_WATCH)

@@ -41,6 +41,9 @@ typedef uint64_t u64;
 #define USBRS_U2_SIG              0x08
 #define USBRS_U2_SIG_VBUS_FORCE   (BIT(0) | BIT(1) | BIT(2) | BIT(3))
 #define USBRS_U2_SIG_HOST         (7U << 12)
+/* read-only status: the eUSB2 PHY lost its repeater (Aurora Linux atc.c, GPL-2.0 OR
+   BSD-2-Clause, 69fdc85: USB2PHY_SIG_HOSTDISCONNECT; it resets the PHY when this is set) */
+#define USBRS_U2_SIG_HOSTDISCONNECT BIT(24)
 #define USBRS_U2_MISCTUNE         0x1c
 #define USBRS_U2_MISCTUNE_GATES   (BIT(29) | BIT(30))
 
@@ -113,5 +116,23 @@ int usb_drd_tunables_check(const void *raw, u32 len, u32 block_size);
 /* Apply a list usb_drd_tunables_check() accepted at dwc3 + block base. */
 void usb_drd_tunables_apply(const struct usb_reset_io *io, u64 block_base, const void *raw,
                             u32 len);
+
+/*
+ * The host-role DWC3 globals list (`j613 usbio gblhost`). Aurora Linux dwc3-apple.c (GPL-2.0,
+ * 69fdc85, facts only) applies "apple,tunable-gbl-host" to the globals block right after
+ * "apple,tunable-gbl-default"; aura kboot_atc.c (MIT AND GPL-2.0-only, 416c096b, facts only)
+ * fills that property from the ADT's tunable_DRD_USB31_GBL_HOST (same block: dwc3 + 0xc100,
+ * 0x600). Whether the J613 ADT carries it is unknown (tools/j613/usbio.py lists it).
+ */
+extern const struct usb_drd_tunable_block usb_drd_gbl_host_block;
+
+/*
+ * All three checked default lists in dwc3-apple's order, with the checked host-role globals
+ * list (host != NULL) right after the default globals: gbl-default, gbl-host, dbg, link.
+ */
+void usb_drd_tunables_apply_all(const struct usb_reset_io *io, u64 dwc3,
+                                const void *const raw[USBRS_DRD_TUNABLE_COUNT],
+                                const u32 len[USBRS_DRD_TUNABLE_COUNT], const void *host,
+                                u32 host_len);
 
 #endif

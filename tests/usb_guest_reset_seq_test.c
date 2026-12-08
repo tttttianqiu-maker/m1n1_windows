@@ -265,11 +265,54 @@ static void test_drd_tunables(void)
     assert(usb_drd_tunables_check(t, 36, 0x800) == 3);
 }
 
+/* `j613 usbio gblhost`: dwc3-apple order gbl-default, gbl-host, dbg, link; the host list
+   writes the same globals block, so a field both lists set ends with the host value */
+static void test_drd_tunables_gbl_host(void)
+{
+    struct fake f;
+    setup(&f);
+    struct usb_reset_io io = {f_read, f_write, f_udelay, NULL, &f};
+    unsigned char gd[12], gh[24], dbg[12], link[12];
+    const void *raw[USBRS_DRD_TUNABLE_COUNT] = {gd, dbg, link};
+    const u32 len[USBRS_DRD_TUNABLE_COUNT] = {12, 12, 12};
+
+    assert(!strcmp(usb_drd_gbl_host_block.adt_name, "tunable_DRD_USB31_GBL_HOST"));
+    assert(usb_drd_gbl_host_block.base == 0xc100 && usb_drd_gbl_host_block.size == 0x600);
+
+    put_tunable(gd, 0x10, 32, 0x0000ff00, 0x00001200);     /* GCTL: default */
+    put_tunable(gh, 0x10, 32, 0x0000ff00, 0x00003400);     /* GCTL: host overrides */
+    put_tunable(gh + 12, 0x0, 32, 0x0000000f, 0x7);        /* GSBUSCFG0 */
+    put_tunable(dbg, 0x4, 32, 0xffffffff, 0xd0);
+    put_tunable(link, 0x8, 32, 0xffffffff, 0x11);
+    assert(usb_drd_tunables_check(gh, 24, usb_drd_gbl_host_block.size) == 2);
+
+    usb_drd_tunables_apply_all(&io, DWC3, raw, len, gh, 24);
+    assert(f.nw == 5);
+    assert(f.wlog[0].addr == DWC3 + 0xc110 && (f.wlog[0].val & 0xff00) == 0x1200);
+    assert(f.wlog[1].addr == DWC3 + 0xc110 && (f.wlog[1].val & 0xff00) == 0x3400);
+    assert(f.wlog[2].addr == DWC3 + 0xc100);
+    assert(f.wlog[3].addr == DWC3 + 0xd804 && f.wlog[3].val == 0xd0);
+    assert(f.wlog[4].addr == DWC3 + 0xd008 && f.wlog[4].val == 0x11);
+
+    /* without a host list: the three defaults only, in their order */
+    setup(&f);
+    usb_drd_tunables_apply_all(&io, DWC3, raw, len, NULL, 0);
+    assert(f.nw == 3);
+    assert(f.wlog[0].addr == DWC3 + 0xc110 && f.wlog[1].addr == DWC3 + 0xd804 &&
+           f.wlog[2].addr == DWC3 + 0xd008);
+
+    /* HOSTDISCONNECT is bit 24 of SIG. The EXP-20261107-034 value (host mode, nothing
+       plugged in) has it set, so on its own it does not mean a stuck PHY. */
+    assert(USBRS_U2_SIG_HOSTDISCONNECT == (1U << 24));
+    assert(0x1c1700fU & USBRS_U2_SIG_HOSTDISCONNECT);
+}
+
 int main(void)
 {
     test_order();
     test_no_core_and_bad_id();
     test_drd_tunables();
+    test_drd_tunables_gbl_host();
     printf("usb_guest_reset_seq_test: ok\n");
     return 0;
 }

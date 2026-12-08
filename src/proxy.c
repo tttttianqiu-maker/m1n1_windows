@@ -13,6 +13,7 @@
 #include "hv_battery.h"
 #include "hv_lid.h"
 #include "hv_usb_hotplug.h"
+#include "hv_usbio.h"
 #include "hv_kbdlight.h"
 #include "wlan.h"
 #include "hv_dchid.h"
@@ -520,6 +521,16 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             printf("HV: guest USB ordered reset %s%s\n", hv_usb_ordered_reset ? "ON" : "off",
                    hv_usb_drd_tunables ? " + DRD tunables" : "");
             reply->retval = 1;
+            break;
+        case P_HV_USBIO:
+            /* `j613 usbio`: args[0] 0 = mode bits (args[1], HV_USBIO_*), 1 = Bluetooth
+               function probe now (read-only, after the Wi-Fi probe) */
+            if (request->args[0] == HV_USBIO_OP_MODE)
+                reply->retval = hv_usbio_set_mode(request->args[1]);
+            else if (request->args[0] == HV_USBIO_OP_BT_PROBE)
+                reply->retval = hv_usbio_bt_probe() == 0;
+            else
+                reply->retval = 0;
             break;
         case P_HV_USB_HOTPLUG_MODE:
             /* `j613 usb hotplug`: 0 off, 1 on (implies the ordered reset), 2 watch only */

@@ -19,6 +19,8 @@ void usb_guest_port_phy_host_mode(void);
 int usb_guest_port_reset_ordered(u64 dwc3);
 /* `j613 usb tunables`: ADT DRD tunables after the ordered reset (usb_guest_reset_seq.h) */
 extern bool hv_usb_drd_tunables;
+/* `j613 usbio diag`: one read-only line of the guest port's USB2 PHY state */
+void usb_guest_port_u2_diag(const char *tag);
 
 /* Read-only TPS6598x-family sample of the guest port (hpm1), for the hot-plug watch. */
 struct usb_hpm_sample {
