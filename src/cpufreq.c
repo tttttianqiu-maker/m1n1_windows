@@ -6,6 +6,7 @@
 #include "firmware.h"
 #include "pmgr.h"
 #include "soc.h"
+#include "string.h"
 #include "utils.h"
 
 #define CLUSTER_PSTATE 0x20020
@@ -85,6 +86,7 @@ static int set_pstate(const struct cluster_t *cluster, uint32_t pstate)
             case T6021:
             case T6022:
             case T6031:
+            case T8122:
                 val &= ~CLUSTER_PSTATE_DESIRED1;
                 val |= CLUSTER_PSTATE_SET | FIELD_PREP(CLUSTER_PSTATE_DESIRED1, pstate);
                 break;
@@ -173,11 +175,13 @@ int cpufreq_init_cluster(const struct cluster_t *cluster, const struct feat_t *f
         case T6021:
         case T6022:
         case T6031:
+        case T8122:
             /* Unknown */
             write64(cluster->base + 0x440f8, 1);
 
-            /* Initialize APSC */
-            set64(cluster->base + 0x200f8, BIT(40));
+            /* Initialize APSC (APSC snooze); not on T8122, as upstream 59dd4575 */
+            if (cpufreq_init_sets_apsc_snooze(chip_id))
+                set64(cluster->base + 0x200f8, BIT(40));
             break;
         default:
             printf("cpufreq: Chip 0x%x is unsupported\n", chip_id);
@@ -334,6 +338,18 @@ static const struct cluster_t t6031_clusters[] = {
     {},
 };
 
+/*
+ * T8122 (M3): same cluster bases and P-states as upstream m1n1 59dd4575
+ * (t6030_clusters reused there). Asahi t8122.dtsi has cpufreq@210e20000 /
+ * cpufreq@211e20000 (= base + 0x20000, as on T8112) and E-core OPP levels
+ * 1..7 / P-core 1..20, so default 5 = 2268 MHz (E) and 6 = 2172 MHz (P).
+ */
+static const struct cluster_t t8122_clusters[] = {
+    {"ECPU0", 0x210e00000, false, 1, 5},
+    {"PCPU0", 0x211e00000, true, 1, 6},
+    {},
+};
+
 static const struct cluster_t t6030_clusters[] = {
     {"ECPU0", 0x210e00000, false, 1, 5},
     {"PCPU0", 0x211e00000, true, 1, 6},
@@ -376,6 +392,8 @@ const struct cluster_t *cpufreq_get_clusters(void)
             return t6022_clusters;
         case T6030:
             return t6030_clusters;
+        case T8122:
+            return t8122_clusters;
         case T6031:
             return t6031_clusters;
         default:
@@ -444,6 +462,17 @@ static const struct feat_t t8112_features[] = {
     {},
 };
 
+/* upstream m1n1 59dd4575: like T6030 but without the cpu-apsc entry */
+static const struct feat_t t8122_features[] = {
+    {"ppt-thrtl", 0x48400, 0, BIT(63), 0, false},
+    {"ppt-thrtl", 0x48408, 0, BIT(63), 0, false},
+    {"llc-thrtl", 0x40270, 0, BIT(63), 0, false},
+    {"amx-thrtl", 0x40250, 0, BIT(63), 0, false},
+    {"cpu-fixed-freq-pll-relock", CLUSTER_PSTATE, 0, CLUSTER_PSTATE_FIXED_FREQ_PLL_RECLOCK, 0,
+     false},
+    {},
+};
+
 static const struct feat_t t6020_features[] = {
     {"cpu-apsc", CLUSTER_PSTATE, CLUSTER_PSTATE_M2_APSC_DIS, 0, CLUSTER_PSTATE_APSC_BUSY, false},
     {"ppt-thrtl", 0x48400, 0, BIT(63), 0, false},
@@ -499,6 +528,8 @@ const struct feat_t *cpufreq_get_features(void)
             return t8103_features;
         case T8112:
             return t8112_features;
+        case T8122:
+            return t8122_features;
         case T6020:
         case T6021:
         case T6022:
@@ -513,9 +544,76 @@ const struct feat_t *cpufreq_get_features(void)
     }
 }
 
+/*
+ * J613: the T8122 tables above (m1n1 364e33d) are only used after `j613 cpu fixed|auto`
+ * (P_HV_CPUFREQ_MODE, hv_cpufreq.c). Without it cpufreq_init() fails as it always did on
+ * T8122 and the clusters stay at iBoot's clocks (run_uefi.py --allow-unsupported-cpufreq,
+ * the standalone PLATFORM stage).
+ */
+static bool t8122_opt_in;
+static bool t8122_ready;
+static bool cluster_failed[4];
+
+void cpufreq_set_t8122_opt_in(bool on)
+{
+    t8122_opt_in = on;
+    if (!on)
+        t8122_ready = false;
+}
+
+bool cpufreq_t8122_ready(void)
+{
+    return chip_id == T8122 && t8122_ready;
+}
+
+static const struct cluster_t *t8122_cluster(unsigned int index)
+{
+    if (chip_id != T8122 || index >= ARRAY_SIZE(t8122_clusters) - 1)
+        return NULL;
+    return &t8122_clusters[index];
+}
+
+/* The state in CLUSTER_PSTATE DESIRED1 (0 = unknown cluster); raw for the log. */
+u32 cpufreq_cluster_pstate(unsigned int index, u64 *raw)
+{
+    const struct cluster_t *cluster = t8122_cluster(index);
+
+    if (!cluster)
+        return 0;
+    u64 val = read64(cluster->base + CLUSTER_PSTATE);
+    if (raw)
+        *raw = val;
+    return cpufreq_decode_pstate(chip_id, val);
+}
+
+/*
+ * Request a P-state on a T8122 cluster (the governor, hv_cpufreq.c). Same register write as
+ * cpufreq_init(): DESIRED1 + SET, then wait for BUSY to clear. A failed request locks the
+ * cluster out until the next boot: its state is then unknown (as aura's
+ * cpufreq_set_cluster_pstate, facts only).
+ */
+int cpufreq_cluster_set_pstate(unsigned int index, u32 pstate)
+{
+    const struct cluster_t *cluster = t8122_cluster(index);
+
+    if (!cluster || !t8122_ready || index >= ARRAY_SIZE(cluster_failed) || cluster_failed[index] ||
+        !pstate || pstate > FIELD_GET(CLUSTER_PSTATE_DESIRED1, ~0ULL))
+        return -1;
+    if (set_pstate(cluster, pstate)) {
+        cluster_failed[index] = true;
+        return -1;
+    }
+    return 0;
+}
+
 int cpufreq_init(void)
 {
     printf("cpufreq: Initializing clusters\n");
+
+    if (chip_id == T8122 && !t8122_opt_in) {
+        printf("cpufreq: T8122 clusters left at boot clocks (opt-in: j613 cpu fixed|auto)\n");
+        return -1;
+    }
 
     const struct cluster_t *cluster = cpufreq_get_clusters();
     const struct feat_t *features = cpufreq_get_features();
@@ -532,6 +630,10 @@ int cpufreq_init(void)
         err |= cpufreq_init_cluster(cluster++, features);
     }
 
+    if (chip_id == T8122) {
+        t8122_ready = !err;
+        memset(cluster_failed, 0, sizeof(cluster_failed));
+    }
     return err ? -1 : 0;
 }
 

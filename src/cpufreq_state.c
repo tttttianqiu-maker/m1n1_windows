@@ -29,6 +29,25 @@ bool cpufreq_pstate_supported(uint32_t soc_id)
         case T6021:
         case T6022:
         case T6031:
+        case T8122:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool cpufreq_init_sets_apsc_snooze(uint32_t soc_id)
+{
+    switch (soc_id) {
+        case T8103:
+        case T6000:
+        case T6001:
+        case T6002:
+        case T8112:
+        case T6020:
+        case T6021:
+        case T6022:
+        case T6031: /* kept as it was in this fork; upstream ae266e1d changed T6031 later */
             return true;
         default:
             return false;
