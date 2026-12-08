@@ -2,6 +2,7 @@
 
 #include "mcc.h"
 #include "adt.h"
+#include "exception.h"
 #include "mcc_check.h"
 #include "heapblock.h"
 #include "hv.h"
@@ -557,6 +558,24 @@ static const char *const mcc_lock_reg_names[] = {
     "lock-reg-offset",        "write-disable-reg-offset",
 };
 
+/*
+ * mcc_report() runs on every T8122 boot with no switch, so its register reads are guarded
+ * like hv_display.c's: a synchronous abort reads as "faulted" instead of rebooting m1n1.
+ */
+static bool mcc_guarded_plane_read32(int mcc, int plane, u64 offset, u32 *val)
+{
+    exc_count = 0;
+    exc_guard = GUARD_MARK | GUARD_SILENT;
+    u32 v = plane_read32(mcc, plane, offset);
+    sysop("dsb sy");
+    sysop("isb");
+    exc_guard = GUARD_OFF;
+    if (exc_count)
+        return false;
+    *val = v;
+    return true;
+}
+
 static void mcc_report_lock_regs(void)
 {
     int node = adt_path_offset(adt, "/chosen/lock-regs/amcc");
@@ -597,8 +616,13 @@ static void mcc_report_lock_regs(void)
         }
         for (int plane = 0; plane < planes && plane < 4; plane++) {
             u32 r[ARRAY_SIZE(mcc_lock_reg_names)];
-            for (size_t i = 0; i < ARRAY_SIZE(r); i++)
-                r[i] = plane_read32(mcc, plane, off[i]);
+            for (size_t i = 0; i < ARRAY_SIZE(r); i++) {
+                if (!mcc_guarded_plane_read32(mcc, plane, off[i], &r[i])) {
+                    printf("MCC: AMCC%d plane %d %s read faulted; RO region not read further\n",
+                           mcc, plane, mcc_lock_reg_names[i]);
+                    return;
+                }
+            }
             printf("MCC: AMCC%d plane %d RO region lower 0x%x upper 0x%x enable 0x%x lock 0x%x "
                    "wdis 0x%x%s\n",
                    mcc, plane, r[0], r[1], r[2], r[3], r[4],
