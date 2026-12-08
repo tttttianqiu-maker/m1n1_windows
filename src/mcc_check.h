@@ -44,8 +44,9 @@ int mcc_check_adt_range(const void *value, u32 len, u64 dram_base, u64 dram_size
                         struct mcc_range *out);
 
 /*
- * A TZ window as the MCC plane registers give it (start and end in 4 KiB pages from the
- * DRAM base, end inclusive; upstream m1n1 decode). 0 with the range, -1 for empty or
+ * A TZ window as the MCC plane registers give it (start and end in 4 KiB pages, end
+ * inclusive, ORed with the DRAM base: upstream m1n1 decode, so a register that already
+ * holds the base bits decodes the same). 0 with the range, -1 for empty or
  * inverted bounds (iBoot leaves those on disabled slots), -2 for a window outside DRAM.
  */
 int mcc_check_tz_window(u32 start_reg, u32 end_reg, u64 dram_base, u64 dram_size,

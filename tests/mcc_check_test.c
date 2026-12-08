@@ -68,6 +68,11 @@ static void test_tz_window(void)
     /* the two L2C_ERR_ADR values of builds 35/36 */
     assert(mcc_check_overlap(r.base, r.size, 0x103fbbdc140ull, 1));
     assert(!mcc_check_overlap(r.base, r.size, 0x103fc1f4600ull, 1));
+    /* the same window with the DRAM base bits in the registers (absolute page numbers):
+       OR decodes it as upstream m1n1 / aura do; an add read it 1 TiB higher, outside DRAM */
+    assert(!mcc_check_tz_window((u32)(DRAM >> 12) + 0x3fb800, (u32)(DRAM >> 12) + 0x3fbfff, DRAM,
+                                DSZ, &r));
+    assert(r.base == DRAM + 0x3fb800000ull && r.size == 0x800000);
     /* disabled-slot leftovers and inverted bounds */
     assert(mcc_check_tz_window(0, 5, DRAM, DSZ, &r) == -1);
     assert(mcc_check_tz_window(5, 5, DRAM, DSZ, &r) == -1);
