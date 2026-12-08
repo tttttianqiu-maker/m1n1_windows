@@ -60,4 +60,9 @@ const struct brcm_link *brcm_link_state(void);
 void brcm_link_clear(void);
 void brcm_set_callbacks(brcm_rx_cb rx, brcm_event_cb ev);
 
+#ifdef BRCM_HOST_TEST
+/* tests/c: the driver's whole ioctl response copy, to check no key stays in it */
+const u8 *brcm_test_ioctl_resp(u32 *size);
+#endif
+
 #endif
