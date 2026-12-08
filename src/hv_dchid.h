@@ -36,6 +36,8 @@
  *   0x100 BATT      battery block, `j613 battery` (dchid_proto.h DCHID_BATT_*)
  *   0x180 LID       lid switch + power button block, `j613 lid` (lid_proto.h
  *                   DCHID_LID_*; ACPI only, VERSION unchanged)
+ *   0x200 SENS      SMC sensors block, `j613 sensors` (sensor_proto.h DCHID_SENS_*;
+ *                   read-only, polled, VERSION unchanged)
  *   0x400 DESC      1 KiB window: selected descriptor bytes
  *   0x800 REPORT    2 KiB window: oldest queued report bytes
  *

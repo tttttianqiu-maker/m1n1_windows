@@ -16,6 +16,12 @@ int smc_write(smc_dev_t *smc, u32 key, const void *buf, u32 size);
 int smc_read(smc_dev_t *smc, u32 key, void *buf, u32 size);
 /* Read a key of exactly size bytes (1-255; over 4 from the shared buffer). 0 on success. */
 int smc_read_exact(smc_dev_t *smc, u32 key, void *buf, u32 size);
+/*
+ * Key information (read-only): *size bytes, *type (e.g. 'flt ' = 0x666c7420, first
+ * character in the top byte), *flags (attribute bits as the SMC reports them). Any output
+ * may be NULL. 0 on success; fails for a key the SMC does not have.
+ */
+int smc_get_key_info(smc_dev_t *smc, u32 key, u32 *size, u32 *type, u32 *flags);
 
 smc_dev_t *smc_init(void);
 void smc_shutdown(smc_dev_t *smc);

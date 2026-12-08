@@ -310,6 +310,34 @@ int smc_read(smc_dev_t *smc, u32 key, void *buf, u32 size)
  */
 #define SMC_MAX_SIZE 255
 
+/*
+ * m1n1 proxyclient/m1n1/fw/smc.py get_key_info() (MIT): message SMC_GET_KEY_INFO with the
+ * key in bits 63:32; the reply is 6 bytes in the shared buffer: u8 size, the 4 type
+ * characters in order, u8 flags.
+ */
+int smc_get_key_info(smc_dev_t *smc, u32 key, u32 *size, u32 *type, u32 *flags)
+{
+    u8 info[6];
+
+    if (!smc || !smc->shmem)
+        return -1;
+    u64 msg = FIELD_PREP(SMC_MSG_TYPE, SMC_GET_KEY_INFO);
+    msg |= FIELD_PREP(SMC_WRITE_KEY_KEY, key);
+
+    int ret = smc_cmd(smc, msg);
+    if (ret)
+        return ret;
+    for (u32 i = 0; i < sizeof(info); i++)
+        info[i] = read8((u64)smc->shmem + i);
+    if (size)
+        *size = info[0];
+    if (type)
+        *type = ((u32)info[1] << 24) | ((u32)info[2] << 16) | ((u32)info[3] << 8) | info[4];
+    if (flags)
+        *flags = info[5];
+    return 0;
+}
+
 int smc_read_exact(smc_dev_t *smc, u32 key, void *buf, u32 size)
 {
     u64 result;
