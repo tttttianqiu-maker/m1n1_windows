@@ -559,12 +559,19 @@ static void console_init(void)
 {
     struct brcm_console *con = &brcm.con;
     con->base = tcm_read32(brcm.shared + SHARED_CONSOLE_ADDR);
-    if (!con->base || con->base >= brcm.tcm_size)
+    /* the header first (it holds buf and size), then the whole buffer: inside BAR2 */
+    if (!brcm_console_fits(brcm.tcm_size, con->base, 0, 1)) {
+        con->base = 0;
         return;
+    }
     con->buf = tcm_read32(con->base + CONSOLE_BUFADDR);
     con->size = tcm_read32(con->base + CONSOLE_BUFSIZE);
-    if (con->buf >= brcm.tcm_size || !con->size || con->size > 0x100000)
+    if (!brcm_console_fits(brcm.tcm_size, con->base, con->buf, con->size)) {
+        printf("wlan: firmware console at 0x%x (buffer 0x%x, %u bytes) outside the %lu KiB "
+               "TCM window: not read\n",
+               con->base, con->buf, con->size, (unsigned long)(brcm.tcm_size >> 10));
         con->base = 0;
+    }
 }
 
 void brcm_console_poll(void)

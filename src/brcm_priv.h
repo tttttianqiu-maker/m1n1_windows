@@ -169,6 +169,18 @@
 #define CONSOLE_BUFSIZE  12
 #define CONSOLE_WRITEIDX 16
 
+/*
+ * The firmware console (struct rte_console in TCM: buffer address, size, write index), from
+ * the shared area: true when all of it lies inside the BAR2 window. Every byte read from
+ * [buf, buf + size) and the header at base goes through BAR2; an address past the window is
+ * not TCM but whatever the PCIe aperture has there (no device: an SError).
+ */
+static inline bool brcm_console_fits(u64 tcm_size, u32 base, u32 buf, u32 size)
+{
+    return base && (u64)base + CONSOLE_WRITEIDX + 4 <= tcm_size && size && size <= 0x100000 &&
+           (u64)buf + size <= tcm_size;
+}
+
 struct brcm_core {
     u16 id;
     u8 rev;
