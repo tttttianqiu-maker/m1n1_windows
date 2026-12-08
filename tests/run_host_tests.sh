@@ -69,6 +69,7 @@ usb_dwc3_bulk_state_test
 usb_hotplug_test
 usb_guest_reset_seq_test
 lid_proto_test
+bt_pci_probe_test
 "
 
 # rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
@@ -316,6 +317,10 @@ for name in "$@"; do
         lid_proto_test)
             definitions="-DLID_PROTO_HOST_TEST"
             sources="$sources src/lid_proto.c"
+            ;;
+        bt_pci_probe_test)
+            definitions="-DBT_PCI_PROBE_HOST_TEST"
+            sources="$sources src/bt_pci_probe.c"
             ;;
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"
