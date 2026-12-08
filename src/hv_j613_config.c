@@ -18,8 +18,23 @@ void hv_j613_config_defaults(struct hv_j613_config *config)
         .usb_tunables = false,
         .wifi = HV_J613_WIFI_OFF,
         .log_esp = true,
+        /* the assisted switches below are all off unless the file says otherwise */
+        .cpu = HV_J613_CPU_OFF,
+        .m3 = 0,
+        .usbio = 0,
+        .usbio_bt = false,
+        .usb_hotplug = HV_J613_USB_HOTPLUG_OFF,
+        .lid = HV_J613_LID_OFF,
+        .sensors = false,
+        .pmp = HV_J613_PMP_OFF,
+        .display_notch = false,
+        .display_probe = false,
     };
 }
+
+const char *const hv_j613_m3_names[HV_J613_M3_COUNT] = {
+    "p-chickens", "e-chickens", "dc-mva", "siq", "cntrdir", "wfi-ret", "nex-pg", "acc-bp",
+};
 
 static bool is_space(char c)
 {
@@ -61,6 +76,119 @@ static bool parse_u32(const char *s, size_t n, uint32_t max, uint32_t *out)
     *out = (uint32_t)value;
     return true;
 }
+
+struct word {
+    const char *word;
+    uint32_t value;
+};
+
+/* One word of a table (tools/j613/<switch>.py _WORDS without the empty string). */
+static bool parse_word(const char *s, size_t n, const struct word *table, size_t count,
+                       uint32_t *out)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (equals(s, n, table[i].word)) {
+            *out = table[i].value;
+            return true;
+        }
+    }
+    return false;
+}
+
+#define PARSE_WORD(v, vn, table, out) parse_word(v, vn, table, sizeof(table) / sizeof(table[0]), out)
+
+static bool is_list_sep(char c)
+{
+    return c == ',' || c == ' ' || c == '\t';
+}
+
+/* Next word of a comma/space separated list; false at the end. */
+static bool next_word(const char *s, size_t n, size_t *pos, size_t *ws, size_t *wn)
+{
+    while (*pos < n && is_list_sep(s[*pos]))
+        (*pos)++;
+    if (*pos == n)
+        return false;
+    *ws = *pos;
+    while (*pos < n && !is_list_sep(s[*pos]))
+        (*pos)++;
+    *wn = *pos - *ws;
+    return true;
+}
+
+/* tools/j613/m3tune.py parse(): names (and "off"/"0", skipped) -> mask. */
+static bool parse_m3(const char *s, size_t n, uint32_t *out)
+{
+    size_t pos = 0, ws, wn;
+    uint32_t mask = 0;
+
+    if (!n)
+        return false;
+    while (next_word(s, n, &pos, &ws, &wn)) {
+        bool known = false;
+
+        if (equals(s + ws, wn, "off") || equals(s + ws, wn, "0"))
+            continue;
+        for (uint32_t i = 0; i < HV_J613_M3_COUNT; i++) {
+            if (equals(s + ws, wn, hv_j613_m3_names[i])) {
+                mask |= 1u << i;
+                known = true;
+            }
+        }
+        if (!known)
+            return false;
+    }
+    *out = mask;
+    return true;
+}
+
+/* tools/j613/usbio.py parse(): "off"/"0" alone, or diag/gblhost/gbl-host/bt words. */
+static bool parse_usbio(const char *s, size_t n, uint32_t *bits, bool *bt)
+{
+    size_t pos = 0, ws, wn, words = 0;
+    uint32_t b = 0;
+    bool off = false, t = false;
+
+    while (next_word(s, n, &pos, &ws, &wn)) {
+        words++;
+        if (equals(s + ws, wn, "off") || equals(s + ws, wn, "0"))
+            off = true;
+        else if (equals(s + ws, wn, "diag"))
+            b |= HV_J613_USBIO_DIAG;
+        else if (equals(s + ws, wn, "gblhost") || equals(s + ws, wn, "gbl-host"))
+            b |= HV_J613_USBIO_GBL_HOST;
+        else if (equals(s + ws, wn, "bt"))
+            t = true;
+        else
+            return false;
+    }
+    if (!words || (off && words != 1))
+        return false;
+    *bits = b;
+    *bt = t;
+    return true;
+}
+
+static const struct word cpu_words[] = {
+    {"off", HV_J613_CPU_OFF},     {"0", HV_J613_CPU_OFF},  {"fixed", HV_J613_CPU_FIXED},
+    {"1", HV_J613_CPU_FIXED},     {"auto", HV_J613_CPU_AUTO}, {"2", HV_J613_CPU_AUTO},
+};
+static const struct word lid_words[] = {
+    {"off", HV_J613_LID_OFF}, {"0", HV_J613_LID_OFF},   {"on", HV_J613_LID_ON},
+    {"1", HV_J613_LID_ON},    {"events", HV_J613_LID_ON}, {"poll", HV_J613_LID_POLL},
+    {"2", HV_J613_LID_POLL},
+};
+static const struct word pmp_words[] = {
+    {"off", HV_J613_PMP_OFF},     {"0", HV_J613_PMP_OFF},     {"probe", HV_J613_PMP_PROBE},
+    {"1", HV_J613_PMP_PROBE},     {"start", HV_J613_PMP_START}, {"2", HV_J613_PMP_START},
+    {"on", HV_J613_PMP_ON},       {"floor", HV_J613_PMP_ON},  {"3", HV_J613_PMP_ON},
+};
+static const struct word usb_hotplug_words[] = {
+    {"off", HV_J613_USB_HOTPLUG_OFF},    {"0", HV_J613_USB_HOTPLUG_OFF},
+    {"on", HV_J613_USB_HOTPLUG_ON},      {"1", HV_J613_USB_HOTPLUG_ON},
+    {"hotplug", HV_J613_USB_HOTPLUG_ON}, {"watch", HV_J613_USB_HOTPLUG_WATCH},
+    {"2", HV_J613_USB_HOTPLUG_WATCH},
+};
 
 static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char *v, size_t vn)
 {
@@ -114,6 +242,24 @@ static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char
         }
         return false;
     }
+    if (equals(k, kn, "cpu"))
+        return PARSE_WORD(v, vn, cpu_words, &c->cpu);
+    if (equals(k, kn, "m3"))
+        return parse_m3(v, vn, &c->m3);
+    if (equals(k, kn, "usbio"))
+        return parse_usbio(v, vn, &c->usbio, &c->usbio_bt);
+    if (equals(k, kn, "usb_hotplug"))
+        return PARSE_WORD(v, vn, usb_hotplug_words, &c->usb_hotplug);
+    if (equals(k, kn, "lid"))
+        return PARSE_WORD(v, vn, lid_words, &c->lid);
+    if (equals(k, kn, "sensors"))
+        return parse_bool(v, vn, &c->sensors);
+    if (equals(k, kn, "pmp"))
+        return PARSE_WORD(v, vn, pmp_words, &c->pmp);
+    if (equals(k, kn, "display_notch"))
+        return parse_bool(v, vn, &c->display_notch);
+    if (equals(k, kn, "display_probe"))
+        return parse_bool(v, vn, &c->display_probe);
     if (equals(k, kn, "kbdlight")) {
         if (equals(v, vn, "off")) {
             c->kbdlight = HV_J613_KBDLIGHT_OFF;
