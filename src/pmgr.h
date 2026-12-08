@@ -24,6 +24,8 @@ int pmgr_adt_power_disable(const char *path);
 int pmgr_adt_power_enable_index(const char *path, u32 index);
 int pmgr_adt_power_disable_index(const char *path, u32 index);
 int pmgr_adt_reset(const char *path);
+/* Read only: 1 powered, 0 not (*off_state = that state register), -1 unresolved */
+int pmgr_adt_power_is_on(const char *path, u32 *off_state);
 
 int pmgr_reset(int die, const char *name);
 int pmgr_power_on(int die, const char *name);

@@ -666,6 +666,7 @@ class M1N1Proxy(Reloadable):
     P_HV_KBD_BACKLIGHT = 0xc23
     P_HV_WIFI = 0xc24
     P_HV_LID_MODE = 0xc25
+    P_HV_DISPLAY = 0xc28
     P_HV_USB_HOTPLUG_MODE = 0xc2a
 
     P_FB_INIT = 0xd00
@@ -1125,6 +1126,11 @@ class M1N1Proxy(Reloadable):
     def hv_battery_mode(self, enable):
         # J613: SMC battery keys (read-only) -> ACPI BAT0/ADP1 via the AVHD page.
         return self.request(self.P_HV_BATTERY_MODE, 1 if enable else 0)
+    def hv_display(self, op, arg1=0, arg2=0):
+        # J613 internal display (`j613 display`): op 1 ADT report (arg1/arg2 = guest RAM),
+        # 2 guarded register/DART probe, 3 mirror placement (arg1 0 top, 1 below the notch).
+        return self.request(self.P_HV_DISPLAY, int(op), int(arg1), int(arg2))
+
     def hv_lid_mode(self, mode):
         # J613: SMC lid switch + power button -> ACPI LID0/PWRB via the AVHD page.
         # 0 off, 1 SMC events (session kept booted, NTAP), 2 SMC polled every 2 s.

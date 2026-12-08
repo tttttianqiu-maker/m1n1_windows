@@ -9,6 +9,7 @@
 #include "fb.h"
 #include "gxf.h"
 #include "heapblock.h"
+#include "hv_display.h"
 #include "hv.h"
 #include "hv_battery.h"
 #include "hv_lid.h"
@@ -528,6 +529,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_BATTERY_MODE:
             hv_battery_set_mode(request->args[0] != 0);
             reply->retval = 1;
+            break;
+        case P_HV_DISPLAY:
+            /* `j613 display`: 1 report (ADT), 2 probe (guarded reads), 3 mirror placement */
+            reply->retval = hv_display_call(request->args[0], request->args[1], request->args[2]);
             break;
         case P_HV_LID_MODE:
             /* `j613 lid`: 0 off, 1 SMC events (session kept booted), 2 SMC polled */

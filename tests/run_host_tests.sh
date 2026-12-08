@@ -27,6 +27,7 @@ hv_diag_test
 hv_fb_stream_test
 hv_fb_stream_usb_limit_test
 hv_fb_mirror_test
+display_facts_test
 hv_guest_cpu_state_test
 hv_irq_routes_test
 hv_pci_state_test
@@ -162,6 +163,10 @@ for name in "$@"; do
         hv_fb_mirror_test)
             definitions="-DHV_FB_MIRROR_HOST_TEST"
             sources="$sources src/hv_fb_mirror.c"
+            ;;
+        display_facts_test)
+            definitions="-DDISPLAY_FACTS_HOST_TEST"
+            sources="$sources src/display_facts.c"
             ;;
         hv_fb_stream_usb_limit_test)
             definitions="-DHV_FB_STREAM_HOST_TEST -DUARTPROXY_EVENT_HOST_TEST"
