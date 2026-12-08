@@ -114,11 +114,28 @@ static bool sae_possible(const struct brcm_net *n)
     return k->sae && k->mfp && n->pass_len >= 1;
 }
 
+/*
+ * The AKMs a join here can use: plain PSK (00-0f-ac:2, the RSN element security_setup
+ * sends with wpa_auth WPA2_AUTH_PSK) and plain SAE (00-0f-ac:8, wpa_auth WPA3_AUTH_SAE_PSK).
+ * FT-PSK / FT-SAE (802.11r: AKM 4 / 9, wpa_auth WPA2_AUTH_FT, a mobility domain element)
+ * are not set up, so an AP that offers only those refuses the association (invalid AKMP);
+ * next to a plain AKM they do not matter.
+ */
+static bool akm_sae(const struct brcm_bss *b)
+{
+    return b->akm & BRCM_AKM_SAE;
+}
+
+static bool akm_psk(const struct brcm_bss *b)
+{
+    return b->akm & BRCM_AKM_PSK;
+}
+
 /* NULL when we can join this BSS with this network's key; else why not */
 static const char *unusable(const struct brcm_bss *b, const struct brcm_net *n)
 {
-    bool sae = b->akm & (BRCM_AKM_SAE | BRCM_AKM_FT_SAE);
-    bool psk = b->akm & (BRCM_AKM_PSK | BRCM_AKM_FT_PSK);
+    bool sae = akm_sae(b);
+    bool psk = akm_psk(b);
     if (((b->chanspec >> 14) & 3) == 2) /* 6 GHz needs SAE hash-to-element (sae_pwe), not set up here */
         return "6 GHz (not supported here)";
     if (!b->rsn)
@@ -128,8 +145,9 @@ static const char *unusable(const struct brcm_bss *b, const struct brcm_net *n)
     if (!b->ccmp)
         return "no AES-CCMP (TKIP only, not supported)";
     if (!sae && !psk)
-        return b->akm & BRCM_AKM_8021X ? "enterprise / 802.1X (not supported)"
-                                       : "key management not supported (OWE, PSK-SHA256 only, ...)";
+        return b->akm & (BRCM_AKM_FT_PSK | BRCM_AKM_FT_SAE) ? "802.11r (FT) only (not supported)"
+               : b->akm & BRCM_AKM_8021X ? "enterprise / 802.1X (not supported)"
+                                         : "key management not supported (OWE, PSK-SHA256 only, ...)";
     if (!psk && !sae_possible(n))
         return !brcm_caps()->sae ? "WPA3-only, and this firmware has no SAE"
                : !brcm_caps()->mfp ? "WPA3-only, and this firmware has no PMF"
@@ -151,8 +169,8 @@ static void plan_bss(u32 ni, const struct brcm_bss *b)
     struct attempt a = {.net = ni, .targeted = true, .chanspec = b->chanspec, .rssi = b->rssi,
                         .group_tkip = b->group_tkip};
     memcpy(a.bssid, b->bssid, 6);
-    bool sae = (b->akm & (BRCM_AKM_SAE | BRCM_AKM_FT_SAE)) && sae_possible(n);
-    bool psk = (b->akm & (BRCM_AKM_PSK | BRCM_AKM_FT_PSK)) && !b->mfpr;
+    bool sae = akm_sae(b) && sae_possible(n);
+    bool psk = akm_psk(b) && !b->mfpr;
     if (sae) {
         a.sec = BRCM_SEC_SAE;
         a.mfp = b->mfpr ? 2 : 1;
@@ -227,8 +245,8 @@ static void plan_round(void)
         if (best) {
             char ch[32];
             brcm_chanspec_str(best->chanspec, ch, sizeof(ch));
-            bool sae = best->akm & (BRCM_AKM_SAE | BRCM_AKM_FT_SAE);
-            bool psk = best->akm & (BRCM_AKM_PSK | BRCM_AKM_FT_PSK);
+            bool sae = akm_sae(best);
+            bool psk = akm_psk(best);
             printf("wlan: scan: \"%.*s\" %d dBm on channel %s, %s, %u access point(s)\n",
                    (int)nets[i].ssid_len, nets[i].ssid, best->rssi, ch,
                    sae && psk ? "WPA2/WPA3 transition" : sae ? "WPA3-SAE" : "WPA2-PSK", hits);
