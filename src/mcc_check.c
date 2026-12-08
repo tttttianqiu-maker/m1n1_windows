@@ -54,9 +54,14 @@ int mcc_check_tz_window(u32 start_reg, u32 end_reg, u64 dram_base, u64 dram_size
 {
     if (!out || !start_reg || end_reg <= start_reg)
         return -1;
-    /* u32 page numbers << 12 stay below 2^44, so neither shift nor add can wrap */
-    u64 start = dram_base + ((u64)start_reg << 12);
-    u64 end = dram_base + (((u64)end_reg + 1) << 12);
+    /*
+     * OR, not add, as upstream m1n1 and aura 416c096b (T8122) decode it: the register may
+     * hold the page number with or without the DRAM base bits (0x10000000 pages on T8122);
+     * an add counted the base twice for the absolute form and read a valid window as
+     * "outside DRAM". u32 page numbers << 12 stay below 2^44, so the shift cannot wrap.
+     */
+    u64 start = dram_base | ((u64)start_reg << 12);
+    u64 end = dram_base | (((u64)end_reg + 1) << 12);
     if (dram_base > UINT64_MAX - dram_size || start < dram_base || end > dram_base + dram_size)
         return -2;
     out->base = start;

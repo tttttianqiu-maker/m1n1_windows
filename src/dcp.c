@@ -144,9 +144,17 @@ static int dcp_create_firmware_mappings(const display_config_t *cfg, dcp_dev_t *
     return created;
 }
 
+/* rtkit_boot() gave up with the DCP possibly running: its memory is kept, never re-init */
+static bool dcp_boot_stuck;
+
 dcp_dev_t *dcp_init(const display_config_t *cfg)
 {
     u32 sid;
+
+    if (dcp_boot_stuck) {
+        printf("dcp: an earlier RTKit boot timed out; not booting the DCP again\n");
+        return NULL;
+    }
 
     if (cfg && cfg->dptx_phy[0]) {
         if (os_firmware.version != V13_5) {
@@ -216,6 +224,12 @@ dcp_dev_t *dcp_init(const display_config_t *cfg)
     }
 
     if (!rtkit_boot(dcp->rtkit)) {
+        if (rtkit_boot_keeps_dma(dcp->rtkit)) {
+            /* the DCP may still DMA into its buffers: keep them, the DARTs and the IOVAs */
+            printf("dcp: RTKit boot timed out; buffers kept (coprocessor may still run)\n");
+            dcp_boot_stuck = true;
+            return NULL;
+        }
         printf("dcp: failed to boot RTKit\n");
         goto out_iovad;
     }
