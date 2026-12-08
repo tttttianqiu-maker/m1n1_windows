@@ -156,6 +156,7 @@ OBJECTS := \
 	main.o \
 	mitigations.o \
 	mcc.o \
+	mcc_check.o \
 	memory.o memory_asm.o \
 	nvme.o \
 	payload.o \

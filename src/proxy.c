@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
+#include "chickens.h"
 #include "cpufreq.h"
 #include "dapf.h"
 #include "dart.h"
@@ -520,6 +521,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             printf("HV: guest USB ordered reset %s%s\n", hv_usb_ordered_reset ? "ON" : "off",
                    hv_usb_drd_tunables ? " + DRD tunables" : "");
             reply->retval = 1;
+            break;
+        case P_HV_M3_TUNE:
+            /* `j613 m3 <name>`: one M3_TUNE_* bit (mcc_check.h); applied to this CPU now and
+             * to secondaries in init_cpu() when hv_init starts them. */
+            reply->retval = m3_tune_set(request->args[0]);
             break;
         case P_HV_USB_HOTPLUG_MODE:
             /* `j613 usb hotplug`: 0 off, 1 on (implies the ordered reset), 2 watch only */

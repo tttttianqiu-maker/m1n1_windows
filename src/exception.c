@@ -246,6 +246,8 @@ void print_regs(u64 *regs, int el12)
             printf("L2C_ERR_ADR is 0x%lx above usable RAM (carveout area, %zu TZ regions unmapped)\n",
                    l2c_pa - usable_end, mcc_carveout_count);
     }
+    if (l2c_pa)
+        mcc_name_address(l2c_pa);
     printf("L2C_ERR_INF: 0x%lx\n", mrs(SYS_IMP_APL_L2C_ERR_INF));
     msr(SYS_IMP_APL_L2C_ERR_STS, sts);
 

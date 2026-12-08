@@ -667,6 +667,7 @@ class M1N1Proxy(Reloadable):
     P_HV_WIFI = 0xc24
     P_HV_LID_MODE = 0xc25
     P_HV_USB_HOTPLUG_MODE = 0xc2a
+    P_HV_M3_TUNE = 0xc2c
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1125,6 +1126,10 @@ class M1N1Proxy(Reloadable):
     def hv_battery_mode(self, enable):
         # J613: SMC battery keys (read-only) -> ACPI BAT0/ADP1 via the AVHD page.
         return self.request(self.P_HV_BATTERY_MODE, 1 if enable else 0)
+    def hv_m3_tune(self, mask):
+        # J613: opt-in T8122 tuning, one M3_TUNE_* bit at a time (src/mcc_check.h): applied to
+        # the boot CPU at once and to secondaries when hv_init starts them; send before hv.init().
+        return self.request(self.P_HV_M3_TUNE, int(mask) & 0xff)
     def hv_lid_mode(self, mode):
         # J613: SMC lid switch + power button -> ACPI LID0/PWRB via the AVHD page.
         # 0 off, 1 SMC events (session kept booted, NTAP), 2 SMC polled every 2 s.
