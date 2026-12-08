@@ -19,9 +19,17 @@ static bool range_ok(u64 base, u32 stride, u32 rows, u64 *end)
 }
 
 bool hv_fb_mirror_configure(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 src_height,
-                            u32 src_stride, u64 dst, u32 dst_width, u32 dst_height,
-                            u32 dst_stride, u32 dst_depth, u32 rows_per_tick,
-                            hv_fb_mirror_sync_fn sync_src)
+                            u32 src_stride, u64 dst, u32 dst_width, u32 dst_height, u32 dst_stride,
+                            u32 dst_depth, u32 rows_per_tick, hv_fb_mirror_sync_fn sync_src)
+{
+    return hv_fb_mirror_configure_at(m, src, src_width, src_height, src_stride, dst, dst_width,
+                                     dst_height, dst_stride, dst_depth, 0, rows_per_tick, sync_src);
+}
+
+bool hv_fb_mirror_configure_at(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 src_height,
+                               u32 src_stride, u64 dst, u32 dst_width, u32 dst_height,
+                               u32 dst_stride, u32 dst_depth, u32 dst_y, u32 rows_per_tick,
+                               hv_fb_mirror_sync_fn sync_src)
 {
     u64 src_end, dst_end;
     u32 depth = dst_depth & 0xff;
@@ -40,6 +48,8 @@ bool hv_fb_mirror_configure(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 
         return false;
     if (depth != 30 && depth != 32)
         return false;
+    if (dst_y >= dst_height)
+        return false;
     if (!range_ok(src, src_stride, src_height, &src_end) ||
         !range_ok(dst, dst_stride, dst_height, &dst_end))
         return false;
@@ -53,10 +63,11 @@ bool hv_fb_mirror_configure(struct hv_fb_mirror *m, u64 src, u32 src_width, u32 
 
     m->src = src;
     m->src_stride = src_stride;
-    m->dst = dst;
+    m->dst = dst + (u64)dst_y * dst_stride;
     m->dst_stride = dst_stride;
+    m->dst_y = dst_y;
     m->width = src_width < dst_width ? src_width : dst_width;
-    m->height = src_height < dst_height ? src_height : dst_height;
+    m->height = src_height < dst_height - dst_y ? src_height : dst_height - dst_y;
     m->dst_30bit = depth == 30;
     m->rows_per_tick = rows_per_tick > m->height ? m->height : rows_per_tick;
     m->sync_src = sync_src;

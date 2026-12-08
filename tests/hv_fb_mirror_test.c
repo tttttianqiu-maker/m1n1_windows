@@ -106,6 +106,38 @@ static void test_rows_per_tick_clamp(void)
     assert(m.rows_per_tick == HV_FB_MIRROR_MAX_ROWS_PER_TICK);
 }
 
+/* `j613 display notch`: a 4x2 source bottom-aligned in a 4x3 destination (one notch row) */
+static void test_placement_below_the_notch(void)
+{
+    uint32_t src[2 * 4], dst[3 * 4];
+    struct hv_fb_mirror m;
+    uint32_t y = hv_fb_mirror_bottom_row(2, 3);
+
+    assert(y == 1);
+    assert(hv_fb_mirror_bottom_row(3, 3) == 0 && hv_fb_mirror_bottom_row(4, 3) == 0);
+    for (unsigned i = 0; i < 8; i++)
+        src[i] = 0x00102030u + i;
+    memset(dst, 0xee, sizeof(dst));
+    assert(hv_fb_mirror_configure_at(&m, (uint64_t)(uintptr_t)src, 4, 2, 16,
+                                     (uint64_t)(uintptr_t)dst, 4, 3, 16, 32, y, 2, NULL));
+    assert(m.dst_y == 1 && m.height == 2 && m.width == 4);
+    hv_fb_mirror_tick(&m);
+    for (unsigned x = 0; x < 4; x++)
+        assert(dst[x] == 0xeeeeeeeeu); /* the notch row is left to the caller */
+    assert(!memcmp(&dst[4], src, sizeof(src)));
+
+    /* a taller source is cut at the bottom of the panel, never written past it */
+    uint32_t tall[4 * 4];
+    memset(dst, 0xee, sizeof(dst));
+    assert(hv_fb_mirror_configure_at(&m, (uint64_t)(uintptr_t)tall, 4, 4, 16,
+                                     (uint64_t)(uintptr_t)dst, 4, 3, 16, 32, 1, 64, NULL));
+    assert(m.height == 2 && m.rows_per_tick == 2);
+    /* dst_y must leave a row */
+    assert(!hv_fb_mirror_configure_at(&m, (uint64_t)(uintptr_t)src, 4, 2, 16,
+                                      (uint64_t)(uintptr_t)dst, 4, 3, 16, 32, 3, 2, NULL));
+    assert(!m.enabled);
+}
+
 int main(void)
 {
     test_pixel30();
@@ -113,6 +145,7 @@ int main(void)
     test_copies_overlap_region_and_wraps();
     test_32bit_destination_is_plain_copy();
     test_rows_per_tick_clamp();
+    test_placement_below_the_notch();
     puts("hv_fb_mirror_test: ok");
     return 0;
 }

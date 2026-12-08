@@ -17,6 +17,7 @@
 #include "hv_diag.h"
 #include "fb.h"
 #include "hv_fb_mirror.h"
+#include "hv_display.h"
 #include "hv_fb_stream.h"
 #include "hv_guest_cpu_state.h"
 #include "hv_apple_input.h"
@@ -169,14 +170,21 @@ bool hv_configure_fb_mirror(u64 ipa, u64 size, u64 width, u64 height, u64 stride
         return false;
     }
 
-    bool ok = hv_fb_mirror_configure(
+    /* `j613 display notch`: a shorter guest surface sits below the panel's notch rows */
+    u32 dst_y = hv_display_mirror_placement()
+                    ? hv_fb_mirror_bottom_row((u32)height, (u32)cur_boot_args.video.height)
+                    : 0;
+    bool ok = hv_fb_mirror_configure_at(
         &hv_framebuffer_mirror, pa, width, height, stride, cur_boot_args.video.base,
         cur_boot_args.video.width, cur_boot_args.video.height, cur_boot_args.video.stride,
-        cur_boot_args.video.depth, rows_per_tick, dc_civac_range);
-    printf("HV: fb mirror %s: guest 0x%lx %lux%lu -> panel 0x%lx %lux%lu depth %lu, %u rows/tick\n",
+        cur_boot_args.video.depth, dst_y, rows_per_tick, dc_civac_range);
+    if (ok && dst_y) /* the rows above stay black (they still show the boot logo) */
+        memset((void *)cur_boot_args.video.base, 0, (size_t)dst_y * cur_boot_args.video.stride);
+    printf("HV: fb mirror %s: guest 0x%lx %lux%lu -> panel 0x%lx %lux%lu depth %lu, %u rows/tick"
+           ", from panel row %u\n",
            ok ? "on" : "REJECTED", pa, width, height, cur_boot_args.video.base,
            cur_boot_args.video.width, cur_boot_args.video.height,
-           cur_boot_args.video.depth & 0xff, hv_framebuffer_mirror.rows_per_tick);
+           cur_boot_args.video.depth & 0xff, hv_framebuffer_mirror.rows_per_tick, dst_y);
     return ok;
 }
 
