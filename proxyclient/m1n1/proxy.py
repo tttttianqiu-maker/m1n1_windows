@@ -669,6 +669,7 @@ class M1N1Proxy(Reloadable):
     P_HV_DISPLAY = 0xc28
     P_HV_USBIO = 0xc29
     P_HV_PMP_MODE = 0xc27
+    P_HV_POWEROFF_MODE = 0xc2e
     P_HV_USB_HOTPLUG_MODE = 0xc2a
     P_HV_SENSORS = 0xc2b
     P_HV_M3_TUNE = 0xc2c
@@ -1166,6 +1167,10 @@ class M1N1Proxy(Reloadable):
         # J613 CPU clocks (m1n1 hv_cpufreq.c), before cpufreq_init(): 0 off (iBoot's clocks),
         # 1 fixed E 2268 / P 2172 MHz, 2 auto (guest load + SMC die temperatures, read-only).
         return self.request(self.P_HV_CPUFREQ_MODE, int(mode))
+    def hv_poweroff_mode(self, enable):
+        # J613: guest PSCI SYSTEM_OFF turns the Mac off (SMC MBSE off1 after the PMU
+        # shutdown flag, as Linux macsmc-reboot) instead of rebooting it. Returns 1 if on.
+        return self.request(self.P_HV_POWEROFF_MODE, 1 if enable else 0)
     def hv_wifi(self, stage, arg=0):
         # J613 built-in Wi-Fi (m1n1 wlan.c): 0 = probe (arg: optional struct wlan_info
         # buffer, filled for the host), 1 = firmware boot (arg: struct brcm_fw_set),

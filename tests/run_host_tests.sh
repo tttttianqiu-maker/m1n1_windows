@@ -79,6 +79,7 @@ mcc_check_test
 bt_pci_probe_test
 pmp_t8122_test
 rtkit_boot_policy_test
+poweroff_proto_test
 "
 
 # rust/src/adt.rs built for the host (the firmware build is no_std aarch64);
@@ -361,6 +362,10 @@ for name in "$@"; do
             ;;
         rtkit_boot_policy_test)
             definitions="-DRTKIT_BOOT_POLICY_HOST_TEST"
+            ;;
+        poweroff_proto_test)
+            definitions="-DPOWEROFF_PROTO_HOST_TEST"
+            sources="$sources src/poweroff_proto.c"
             ;;
         usb_dwc3_bulk_state_test)
             definitions="-DUSB_DWC3_BULK_STATE_HOST_TEST"

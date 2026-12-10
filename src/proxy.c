@@ -18,6 +18,7 @@
 #include "hv_sensors.h"
 #include "hv_pmp.h"
 #include "hv_cpufreq.h"
+#include "hv_poweroff.h"
 #include "hv_usb_hotplug.h"
 #include "hv_usbio.h"
 #include "hv_kbdlight.h"
@@ -574,6 +575,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_CPUFREQ_MODE:
             /* `j613 cpu`: 0 off, 1 fixed E5/P6, 2 auto (load + SMC die temperatures) */
             reply->retval = hv_cpufreq_set_mode(request->args[0]);
+        case P_HV_POWEROFF_MODE:
+            /* `j613 poweroff`: guest SYSTEM_OFF 0 = reboot (old), 1 = SMC power-off */
+            reply->retval = hv_poweroff_set_mode(request->args[0]);
             break;
         case P_HV_KBD_BACKLIGHT:
             reply->retval = hv_kbdlight_setup(request->args[0]) == 0;
