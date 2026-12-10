@@ -60,6 +60,8 @@ static tps6598x_dev_t *tps6598x_init(const char *adt_node, const char *addr_prop
 tps6598x_dev_t *tps6598x_init_i2c(const char *adt_node, i2c_dev_t *i2c)
 {
     tps6598x_dev_t *dev = tps6598x_init(adt_node, "hpm-iic-addr");
+    if (!dev)
+        return NULL;
     dev->i2c = i2c;
     return dev;
 }
@@ -67,10 +69,14 @@ tps6598x_dev_t *tps6598x_init_i2c(const char *adt_node, i2c_dev_t *i2c)
 tps6598x_dev_t *tps6598x_init_spmi(const char *adt_node, spmi_dev_t *spmi)
 {
     tps6598x_dev_t *dev = tps6598x_init(adt_node, "reg");
+    if (!dev)
+        return NULL;
     dev->spmi = spmi;
 
-    if (spmi_send_wakeup(dev->spmi, dev->addr) < 0)
+    if (spmi_send_wakeup(dev->spmi, dev->addr) < 0) {
+        free(dev);
         return NULL;
+    }
     mdelay(10);
 
     return dev;
@@ -315,23 +321,28 @@ int tps6598x_enter_kis(tps6598x_dev_t *dev)
     ret = tps6598x_command(dev, "DBMa", &en, 1, &out, 1);
     if (ret || (out & 0xf)) {
         printf("tps6598x_enter_kis: DBMa cmd failed: ret=%d result=0x%hhx\n", ret, out & 0xf);
-        return -1;
+        ret = -1;
+        goto relock;
     }
 
-    ret = tps6598x_read_reg(dev, TPS_REG_MODE, (u8 *)&mode, 4);
-    if (mode != TPS_MODE_DBMA) {
+    if (tps6598x_read_reg(dev, TPS_REG_MODE, (u8 *)&mode, 4) < 0 || mode != TPS_MODE_DBMA) {
         printf("tps6598x_enter_kis: Failed to enter DBMa mode, mode=0x%08x\n", mode);
-        return -1;
+        ret = -1;
+        goto leave_dbma;
     }
 
     ret = tps6598x_command(dev, "DVEn", vdm, sizeof(vdm), &out, 1);
     if (ret || (out & 0xf)) {
         printf("tps6598x_enter_kis: DVEn cmd failed: ret=%d result=0x%hhx\n", ret, out & 0xf);
-        return -1;
+        ret = -1;
     }
 
+    /* Every exit after the unlock leaves debug mode and locks the controller again: a
+       failed attempt must not leave the PD chip unlocked in DBMa. */
+leave_dbma:
     en = 0;
     tps6598x_command(dev, "DBMa", &en, 1, NULL, 0);
+relock:
     tps6598x_command(dev, "LOCK", key_null, 4, NULL, 0);
 
     return ret;
@@ -432,7 +443,7 @@ int tps6598x_foreach_hpm(hpm_match_t *match, hpm_action_t *action, void *data, b
 
                 if (!match(hpm_path, data))
                     continue;
-                matched = true;
+                matched = HPM_FOREACH_MATCH;
 
                 if (!spmi) {
                     spmi = spmi_init(bus_path);
@@ -473,7 +484,7 @@ static int tps6598x_enable_debugusb_one(char *hpm_path, tps6598x_dev_t *tps, voi
 
     if (tps6598x_powerup(tps) < 0) {
         printf("tps6598x_enable_debugusb: tps6598x_powerup failed for %s.\n", hpm_path);
-        tps6598x_shutdown(tps);
+        /* tps6598x_foreach_hpm() shuts tps down after every action: not here as well */
         return HPM_ACTION_ERROR;
     }
 
