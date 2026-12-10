@@ -50,6 +50,8 @@
  *   pmp=off|probe|start|on      `j613 pmp` (hv_pmp.c; on = start + CPU memory floor)
  *   display_notch=on|off        `j613 display notch`: a 16:10 guest below the notch
  *   display_probe=on|off        `j613 display probe`: read-only DCP/DART probe
+ *   gpu_probe=on|off            `j613 gpu probe`: read-only GPU identity report (hv_gpu.c)
+ *   poweroff=on|off             `j613 poweroff`: guest SYSTEM_OFF turns the Air off (hv_poweroff.c)
  *
  * Unknown keys are counted and ignored (forward compatibility); a bad value
  * or a malformed line makes the whole file invalid, and an invalid file never
@@ -108,6 +110,8 @@ struct hv_j613_config {
     uint32_t pmp; /* enum hv_j613_pmp_mode */
     bool display_notch;
     bool display_probe;
+    bool gpu_probe;
+    bool poweroff;
     uint32_t unknown_keys;
     uint32_t error_line; /* 1-based line of the first error, 0 if none */
 };

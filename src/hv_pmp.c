@@ -40,6 +40,9 @@
 #define PMP_READY_US (3 * USEC_PER_SEC)
 #define PMP_ACK_US   (1 * USEC_PER_SEC)
 #define PMP_FLOOR_US (1 * USEC_PER_SEC)
+/* Linux waits up to 20 s for the started PMP to bind; rtkit_boot()'s default is 10 s, and
+ * a PMP that is merely slow would then be reported FAILED (one-way: only a reboot helps). */
+#define PMP_BOOT_US (20 * USEC_PER_SEC)
 
 #define PMP_IOREG_MAX 1024 /* registrations m1n1 keeps (Linux: up to 0xffff) */
 #define PMP_BENCH_SZ  (16 * 1024 * 1024)
@@ -747,7 +750,7 @@ void hv_pmp_start(void)
 
     pmp_log("ONE-WAY: starting the PMP CPU; from here only a reboot stops it\n");
     pmp_state = PMP_STARTING;
-    if (!rtkit_boot(pmp_rtk) || !rtkit_start_ep(pmp_rtk, PMP_EP)) {
+    if (!rtkit_boot_timeout(pmp_rtk, PMP_BOOT_US) || !rtkit_start_ep(pmp_rtk, PMP_EP)) {
         pmp_log("FAILED after the start: RTKit boot / endpoint 0x20; reboot to recover\n");
         pmp_state = PMP_FAILED;
         return;

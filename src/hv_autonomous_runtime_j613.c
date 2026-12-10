@@ -31,6 +31,7 @@
 #include "hv_cpufreq.h"
 #include "hv_dchid.h"
 #include "hv_display.h"
+#include "hv_gpu.h"
 #include "hv_j613_config.h"
 #include "hv_j613_log.h"
 #include "hv_j613_plan.h"
@@ -41,6 +42,7 @@
 #include "hv_launch_preflight.h"
 #include "hv_lid.h"
 #include "hv_pmp.h"
+#include "hv_poweroff.h"
 #include "hv_sensors.h"
 #include "hv_usb_hotplug.h"
 #include "hv_usbio.h"
@@ -155,11 +157,11 @@ static bool read_switches(struct j613_runtime *rt)
              rt->config.kbdlight == HV_J613_KBDLIGHT_OFF ? -1 : (int)rt->config.kbdlight,
              rt->config.usb_reset, rt->config.usb_tunables, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
     J613_LOG("switches: wifi=%u cpu=%u m3=0x%x usbio=0x%x%s usb_hotplug=%u lid=%u sensors=%u "
-             "pmp=%u display_notch=%u display_probe=%u\n",
+             "pmp=%u display_notch=%u display_probe=%u gpu_probe=%u poweroff=%u\n",
              rt->config.wifi, rt->config.cpu, rt->config.m3, rt->config.usbio,
              rt->config.usbio_bt ? "+bt" : "", rt->config.usb_hotplug, rt->config.lid,
              rt->config.sensors, rt->config.pmp, rt->config.display_notch,
-             rt->config.display_probe);
+             rt->config.display_probe, rt->config.gpu_probe, rt->config.poweroff);
     if (!rt->config.standalone) {
         J613_LOG("standalone=off: leaving Windows to the assisted path\n");
         return false;
@@ -507,9 +509,16 @@ static bool apply_switches(struct j613_runtime *rt)
         J613_LOG("WARNING: lid switch + power button not set up (see 'lid:' above)\n");
     if (c->sensors && hv_sensors_set_mode(HV_SENSORS_ON) != 1)
         J613_LOG("WARNING: SMC sensors not set up (see 'sensors:' above)\n");
+    /* `j613 gpu probe`: one read-only report, same guest RAM bounds as run_uefi.py. */
+    if (c->gpu_probe)
+        J613_LOG("GPU probe flags 0x%lx (see 'gpu:' above)\n",
+                 hv_gpu_call(HV_GPU_OP_REPORT, layout->phys_base, rt->ram_end));
     /* `j613 pmp`: only the mode here; hv_start() runs the start, before the MTP. */
     if (c->pmp && hv_pmp_set_mode(c->pmp) != 1)
         J613_LOG("WARNING: PMP mode %u refused (see 'pmp:' above)\n", c->pmp);
+    /* `j613 poweroff on`: Windows Shut down turns the Air off instead of rebooting it */
+    if (c->poweroff && hv_poweroff_set_mode(1) != 1)
+        J613_LOG("WARNING: real power-off not set up (see 'poweroff:' above)\n");
     if (c->kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(c->kbdlight))
         J613_LOG("WARNING: keyboard backlight not set up (see 'kbdlight:' above)\n");
 

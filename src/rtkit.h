@@ -29,7 +29,11 @@ bool rtkit_sleep(rtkit_dev_t *rtk);
 void rtkit_free(rtkit_dev_t *rtk);
 
 bool rtkit_start_ep(rtkit_dev_t *rtk, u8 ep);
+/* rtkit_boot(): waits at most RTKIT_BOOT_POWER_TIMEOUT_US for the IOP's power-on report */
+#define RTKIT_BOOT_POWER_TIMEOUT_US (10 * 1000 * 1000)
 bool rtkit_boot(rtkit_dev_t *rtk);
+/* same, with the caller's power-on wait (a slow coprocessor such as the PMP) */
+bool rtkit_boot_timeout(rtkit_dev_t *rtk, u64 power_timeout_us);
 /* after a failed rtkit_boot(): true when the caller must keep (leak) its DMA memory,
  * DART/IOVA/SART mappings and shared memory, because the coprocessor may still run */
 bool rtkit_boot_keeps_dma(rtkit_dev_t *rtk);

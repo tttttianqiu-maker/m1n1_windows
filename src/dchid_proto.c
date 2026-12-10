@@ -816,6 +816,17 @@ bool dchid_batt_update(struct dchid_batt *b, const struct dchid_batt_raw *raw)
             return false;
         }
     }
+    /*
+     * Microsoft's battery rules: the last full charge capacity "must remain constant when
+     * the battery is discharging" (Windows reads it as what the last full charge held).
+     * The SMC's B0FC moves with the gas gauge's estimate, so while discharging keep the
+     * value from before and derive the remaining capacity from it (the percentage stays
+     * BUIC's). Each change would also be a _BIX Notify(0x81) every refresh.
+     */
+    if (had && (next[DCHID_BATT_FLG] & DCHID_BATT_DISCHARGING) && b->regs[DCHID_BATT_FCAP]) {
+        next[DCHID_BATT_FCAP] = b->regs[DCHID_BATT_FCAP];
+        next[DCHID_BATT_RCAP] = next[DCHID_BATT_PCT] * next[DCHID_BATT_FCAP] / 100;
+    }
     b->held = 0;
     b->seq++;
     memcpy(b->regs, next, sizeof(next));

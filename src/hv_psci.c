@@ -20,6 +20,7 @@
 #include "hv_cpufreq.h"
 #include "hv_psci.h"
 #include "hv_psci_cpu.h"
+#include "hv_poweroff.h"
 #include "assert.h"
 #include "exception.h"
 #include "cpu_regs.h"
@@ -1667,6 +1668,8 @@ void hv_psci_reset_system(void) {
 // N/A
 //
 void hv_psci_turn_off_system(void) {
+   /* `j613 poweroff on`: real power-off (hv_poweroff.c); returns only if it did not happen */
+   hv_poweroff_system();
    flush_and_reboot();
 }
 
