@@ -2,6 +2,7 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo" # every source path below is relative to the m1n1 root
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/m1n1-host-tests.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cc=${CC:-cc}
