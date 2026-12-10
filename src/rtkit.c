@@ -566,6 +566,11 @@ void rtkit_set_sram_window(rtkit_dev_t *rtk, u64 base, u64 size)
 
 bool rtkit_boot(rtkit_dev_t *rtk)
 {
+    return rtkit_boot_timeout(rtk, RTKIT_BOOT_POWER_TIMEOUT_US);
+}
+
+bool rtkit_boot_timeout(rtkit_dev_t *rtk, u64 power_timeout_us)
+{
     struct asc_message msg;
 
     rtk->boot_keep_dma = false;
@@ -708,7 +713,7 @@ bool rtkit_boot(rtkit_dev_t *rtk)
         return false;
 
     /* bounded: an IOP that never reports power-on must not hang the caller (hv_start) */
-    u64 power_timeout = timeout_calculate(10 * USEC_PER_SEC);
+    u64 power_timeout = timeout_calculate(power_timeout_us);
     while (rtk->iop_power != RTKIT_POWER_ON) {
         struct rtkit_message rtk_msg;
         int ret = rtkit_recv(rtk, &rtk_msg);
@@ -721,8 +726,8 @@ bool rtkit_boot(rtkit_dev_t *rtk)
             return false;
         }
         if (rtk->iop_power != RTKIT_POWER_ON && timeout_expired(power_timeout)) {
-            rtkit_printf("IOP did not report power on within 10 s (state 0x%x)\n",
-                         rtk->iop_power);
+            rtkit_printf("IOP did not report power on within %lu ms (state 0x%x)\n",
+                         power_timeout_us / 1000, rtk->iop_power);
             rtk->boot_keep_dma = rtkit_boot_fail_keeps_dma(true, true, rtk->crashed);
             return false;
         }
