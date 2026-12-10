@@ -42,6 +42,7 @@
 #include "hv_launch_preflight.h"
 #include "hv_lid.h"
 #include "hv_pmp.h"
+#include "hv_poweroff.h"
 #include "hv_sensors.h"
 #include "hv_usb_hotplug.h"
 #include "hv_usbio.h"
@@ -156,11 +157,11 @@ static bool read_switches(struct j613_runtime *rt)
              rt->config.kbdlight == HV_J613_KBDLIGHT_OFF ? -1 : (int)rt->config.kbdlight,
              rt->config.usb_reset, rt->config.usb_tunables, rt->config.log_esp ? "esp" : "off", rt->config.unknown_keys);
     J613_LOG("switches: wifi=%u cpu=%u m3=0x%x usbio=0x%x%s usb_hotplug=%u lid=%u sensors=%u "
-             "pmp=%u display_notch=%u display_probe=%u gpu_probe=%u\n",
+             "pmp=%u display_notch=%u display_probe=%u gpu_probe=%u poweroff=%u\n",
              rt->config.wifi, rt->config.cpu, rt->config.m3, rt->config.usbio,
              rt->config.usbio_bt ? "+bt" : "", rt->config.usb_hotplug, rt->config.lid,
              rt->config.sensors, rt->config.pmp, rt->config.display_notch,
-             rt->config.display_probe, rt->config.gpu_probe);
+             rt->config.display_probe, rt->config.gpu_probe, rt->config.poweroff);
     if (!rt->config.standalone) {
         J613_LOG("standalone=off: leaving Windows to the assisted path\n");
         return false;
@@ -515,6 +516,9 @@ static bool apply_switches(struct j613_runtime *rt)
     /* `j613 pmp`: only the mode here; hv_start() runs the start, before the MTP. */
     if (c->pmp && hv_pmp_set_mode(c->pmp) != 1)
         J613_LOG("WARNING: PMP mode %u refused (see 'pmp:' above)\n", c->pmp);
+    /* `j613 poweroff on`: Windows Shut down turns the Air off instead of rebooting it */
+    if (c->poweroff && hv_poweroff_set_mode(1) != 1)
+        J613_LOG("WARNING: real power-off not set up (see 'poweroff:' above)\n");
     if (c->kbdlight != HV_J613_KBDLIGHT_OFF && hv_kbdlight_setup(c->kbdlight))
         J613_LOG("WARNING: keyboard backlight not set up (see 'kbdlight:' above)\n");
 

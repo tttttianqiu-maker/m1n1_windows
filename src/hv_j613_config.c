@@ -30,6 +30,7 @@ void hv_j613_config_defaults(struct hv_j613_config *config)
         .display_notch = false,
         .display_probe = false,
         .gpu_probe = false,
+        .poweroff = false,
     };
 }
 
@@ -263,6 +264,8 @@ static bool apply(struct hv_j613_config *c, const char *k, size_t kn, const char
         return parse_bool(v, vn, &c->display_probe);
     if (equals(k, kn, "gpu_probe"))
         return parse_bool(v, vn, &c->gpu_probe);
+    if (equals(k, kn, "poweroff"))
+        return parse_bool(v, vn, &c->poweroff);
     if (equals(k, kn, "kbdlight")) {
         if (equals(v, vn, "off")) {
             c->kbdlight = HV_J613_KBDLIGHT_OFF;

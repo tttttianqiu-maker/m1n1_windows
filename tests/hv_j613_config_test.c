@@ -92,7 +92,9 @@ static void test_config(void)
     assert(c.cpu == HV_J613_CPU_FIXED && c.lid == HV_J613_LID_POLL && c.pmp == HV_J613_PMP_PROBE &&
            c.usb_hotplug == HV_J613_USB_HOTPLUG_WATCH && c.sensors && c.display_notch &&
            c.display_probe && c.gpu_probe);
-    assert(parse("gpu_probe=off\n", &c) && !c.gpu_probe);
+    assert(parse("gpu_probe=off\n", &c) && !c.gpu_probe && !c.poweroff);
+    assert(parse("poweroff=on\n", &c) && c.poweroff && c.unknown_keys == 0);
+    assert(!parse("poweroff=\n", &c) && !parse("poweroff=soon\n", &c));
     assert(!parse("gpu_probe=\n", &c) && !parse("gpu_probe=maybe\n", &c));
     assert(parse("cpu=auto\nlid=on\npmp=on\nusb_hotplug=on\n", &c) &&
            c.cpu == HV_J613_CPU_AUTO && c.lid == HV_J613_LID_ON && c.pmp == HV_J613_PMP_ON &&
