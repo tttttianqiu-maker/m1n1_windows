@@ -220,7 +220,7 @@ dcp_dev_t *dcp_init(const display_config_t *cfg)
     dcp->rtkit = rtkit_init("dcp", dcp->asc, dcp->dart_dcp, dcp->iovad_dcp, NULL, false);
     if (!dcp->rtkit) {
         printf("dcp: failed to initialize RTKit\n");
-        goto out_iovad;
+        goto out_asc;
     }
 
     if (!rtkit_boot(dcp->rtkit)) {
@@ -231,7 +231,7 @@ dcp_dev_t *dcp_init(const display_config_t *cfg)
             return NULL;
         }
         printf("dcp: failed to boot RTKit\n");
-        goto out_iovad;
+        goto out_rtkit_free; /* not started: nothing to quiesce */
     }
 
     dcp->afk = afk_epic_init(dcp->rtkit);
@@ -252,7 +252,10 @@ out_afk:
     afk_epic_shutdown(dcp->afk);
 out_rtkit:
     rtkit_quiesce(dcp->rtkit);
+out_rtkit_free:
     rtkit_free(dcp->rtkit);
+out_asc:
+    asc_free(dcp->asc);
 out_iovad:
     iovad_shutdown(dcp->iovad_dcp, dcp->dart_dcp);
     dart_shutdown(dcp->dart_disp);
@@ -278,6 +281,7 @@ int dcp_shutdown(dcp_dev_t *dcp, bool sleep)
         rtkit_quiesce(dcp->rtkit);
     }
     rtkit_free(dcp->rtkit);
+    asc_free(dcp->asc);
     dart_shutdown(dcp->dart_disp);
     iovad_shutdown(dcp->iovad_dcp, dcp->dart_dcp);
     dart_shutdown(dcp->dart_dcp);
