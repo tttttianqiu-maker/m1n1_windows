@@ -80,17 +80,20 @@ static void test_config(void)
     hv_j613_config_defaults(&c);
     assert(c.cpu == HV_J613_CPU_OFF && c.m3 == 0 && c.usbio == 0 && !c.usbio_bt &&
            c.usb_hotplug == HV_J613_USB_HOTPLUG_OFF && c.lid == HV_J613_LID_OFF &&
-           !c.sensors && c.pmp == HV_J613_PMP_OFF && !c.display_notch && !c.display_probe);
+           !c.sensors && c.pmp == HV_J613_PMP_OFF && !c.display_notch && !c.display_probe &&
+           !c.gpu_probe);
     assert(parse("standalone=on\n", &c) && c.cpu == HV_J613_CPU_OFF && c.m3 == 0 &&
            c.usbio == 0 && !c.usbio_bt && c.usb_hotplug == 0 && c.lid == 0 && !c.sensors &&
-           c.pmp == 0 && !c.display_notch && !c.display_probe);
+           c.pmp == 0 && !c.display_notch && !c.display_probe && !c.gpu_probe);
     assert(parse("cpu=fixed\nlid=poll\npmp=probe\nusb_hotplug=watch\nsensors=on\n"
-                 "display_notch=on\ndisplay_probe=yes\n",
+                 "display_notch=on\ndisplay_probe=yes\ngpu_probe=on\n",
                  &c) &&
            c.unknown_keys == 0);
     assert(c.cpu == HV_J613_CPU_FIXED && c.lid == HV_J613_LID_POLL && c.pmp == HV_J613_PMP_PROBE &&
            c.usb_hotplug == HV_J613_USB_HOTPLUG_WATCH && c.sensors && c.display_notch &&
-           c.display_probe);
+           c.display_probe && c.gpu_probe);
+    assert(parse("gpu_probe=off\n", &c) && !c.gpu_probe);
+    assert(!parse("gpu_probe=\n", &c) && !parse("gpu_probe=maybe\n", &c));
     assert(parse("cpu=auto\nlid=on\npmp=on\nusb_hotplug=on\n", &c) &&
            c.cpu == HV_J613_CPU_AUTO && c.lid == HV_J613_LID_ON && c.pmp == HV_J613_PMP_ON &&
            c.usb_hotplug == HV_J613_USB_HOTPLUG_ON);
