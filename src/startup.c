@@ -151,7 +151,19 @@ void dump_boot_args(struct boot_args *ba)
             else
                 mem_size_actual = 0x40000000;
         } else {
-            mem_size_actual = ALIGN_UP(ba->phys_base + ba->mem_size - 0x800000000, BIT(30));
+            /*
+             * DRAM does not start at the M1's 0x800000000 on every SoC (T8122: 0x10000000000,
+             * where phys_base - 0x800000000 would claim ~1 TiB). Prefer the ADT's own numbers.
+             */
+            u64 dram_base = 0x800000000, dram_size = 0;
+
+            if (ADT_GETPROP(adt, node, "dram-size", &dram_size) > 0 && dram_size) {
+                mem_size_actual = dram_size;
+            } else {
+                if (ADT_GETPROP(adt, node, "dram-base", &dram_base) <= 0)
+                    dram_base = 0x800000000;
+                mem_size_actual = ALIGN_UP(ba->phys_base + ba->mem_size - dram_base, BIT(30));
+            }
         }
         printf("Correcting mem_size_actual to 0x%lx\n", mem_size_actual);
     }
